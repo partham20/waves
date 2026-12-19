@@ -179,12 +179,26 @@ component SongItem inherits Rectangle {
     in property <bool> show-cover: true;
     in property <bool> show-album: true;
     in property <bool> use-track-no: false;
+    in property <bool> in-queue: false;
     callback play();
+    callback action(string);
     height: root.show-cover ? 58px : 48px;
     border-radius: 8px;
     background: touch.has-hover ? Theme.surface-hover : transparent;
-    touch := TouchArea {
-        double-clicked => { root.play(); }
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Play"; activated => { root.play(); } }
+            MenuItem { title: "Play next"; activated => { root.action("play-next"); } }
+            MenuItem { title: "Add to queue"; activated => { root.action("add"); } }
+            if root.in-queue: MenuItem { title: "Remove from queue"; activated => { root.action("remove"); } }
+            MenuSeparator {}
+            MenuItem { title: "Go to album"; activated => { root.action("album"); } }
+            MenuItem { title: "Go to artist"; activated => { root.action("artist"); } }
+            MenuItem { title: "Show in folder"; activated => { root.action("folder"); } }
+        }
+        touch := TouchArea {
+            double-clicked => { root.play(); }
+        }
     }
     HorizontalLayout {
         padding-left: 8px;
@@ -258,9 +272,9 @@ component LyricsView inherits Rectangle {
     clip: true;
 
     if root.lines.length > 0: Flickable {
-        viewport-height: (root.lines.length + 4) * root.row-height + root.height;
-        viewport-y: -max(0px, (root.current + 0.5) * root.row-height - root.height / 3);
-        animate viewport-y { duration: 450ms; easing: ease-in-out; }
+        content-height: (root.lines.length + 4) * root.row-height + root.height;
+        content-y: -max(0px, (root.current + 0.5) * root.row-height - root.height / 3);
+        animate content-y { duration: 450ms; easing: ease-in-out; }
         VerticalLayout {
             padding-top: root.height / 3;
             for line[i] in root.lines: Rectangle {
@@ -284,7 +298,7 @@ component LyricsView inherits Rectangle {
     }
 
     if root.lines.length == 0 && root.plain != "": Flickable {
-        viewport-height: plain-text.preferred-height;
+        content-height: plain-text.preferred-height;
         plain-text := Text {
             width: parent.width;
             text: root.plain;
@@ -371,6 +385,11 @@ export component AppWindow inherits Window {
     in property <string> plain-lyrics;
     in property <string> engine-version;
     in property <string> status-message;
+    in property <[SongRow]> upcoming;
+    in property <color> tint: #283040;
+    in property <color> detail-tint: #283040;
+    in property <bool> fullscreen;
+    in property <bool> controls-shown: true;
 
     callback navigate(string);
     callback search-changed(string);
@@ -393,10 +412,33 @@ export component AppWindow inherits Window {
     callback volume-changed(float);
     callback lyric-clicked(int);
     callback rescan-finished-internal();
+    callback song-action(string, int, string);
+    callback queue-jump(int);
+    callback queue-clear();
+    callback toggle-fullscreen();
+    callback exit-fullscreen();
+    callback pointer-moved();
+    callback seek-by(int);
+    callback volume-by(int);
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " ") { root.toggle-play(); return accept; }
+            if (event.text == Key.Escape) { root.exit-fullscreen(); return accept; }
+            if (event.text == "f" || event.text == "F" || event.text == Key.F11) { root.toggle-fullscreen(); return accept; }
+            if (event.text == Key.RightArrow) { root.seek-by(5000); return accept; }
+            if (event.text == Key.LeftArrow) { root.seek-by(-5000); return accept; }
+            if (event.text == Key.UpArrow) { root.volume-by(5); return accept; }
+            if (event.text == Key.DownArrow) { root.volume-by(-5); return accept; }
+            if (event.text == "n" || event.text == "N") { root.next(); return accept; }
+            if (event.text == "p" || event.text == "P") { root.previous(); return accept; }
+            reject
+        }
 
     HorizontalLayout {
         // Sidebar
-        Rectangle {
+        if !root.fullscreen: Rectangle {
             width: 232px;
             background: Theme.sidebar;
             VerticalLayout {
@@ -414,6 +456,7 @@ export component AppWindow inherits Window {
                 SidebarItem { text: "Albums"; icon: @image-url("icons/album.svg"); current: root.page == "albums" || root.page == "album"; clicked => { root.navigate("albums"); } }
                 SidebarItem { text: "Artists"; icon: @image-url("icons/artist.svg"); current: root.page == "artists" || root.page == "artist"; clicked => { root.navigate("artists"); } }
                 SidebarItem { text: "Now playing"; icon: @image-url("icons/lyrics.svg"); current: root.page == "now"; clicked => { root.navigate("now"); } }
+                SidebarItem { text: "Queue"; icon: @image-url("icons/queue.svg"); current: root.page == "queue"; clicked => { root.navigate("queue"); } }
                 Rectangle { vertical-stretch: 1; }
                 if root.scan-status != "": Text {
                     text: root.scan-status;
@@ -426,10 +469,11 @@ export component AppWindow inherits Window {
             }
         }
 
-        VerticalLayout {
+        main := Rectangle {
             // Content
             Rectangle {
-                vertical-stretch: 1;
+                y: 0;
+                height: root.fullscreen ? main.height : main.height - 92px;
                 background: root.has-video ? black : Theme.background;
                 clip: true;
 
@@ -440,7 +484,13 @@ export component AppWindow inherits Window {
                     source: root.video-frame;
                     image-fit: contain;
                 }
-                if root.has-video: Rectangle {
+                if root.has-video: TouchArea {
+                    mouse-cursor: root.fullscreen && !root.controls-shown ? MouseCursor.none : MouseCursor.default;
+                    changed mouse-x => { root.pointer-moved(); }
+                    changed mouse-y => { root.pointer-moved(); }
+                    double-clicked => { root.toggle-fullscreen(); }
+                }
+                if root.has-video && root.controls-shown: Rectangle {
                     y: 0;
                     height: 72px;
                     background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%);
@@ -488,6 +538,7 @@ export component AppWindow inherits Window {
                             song: song;
                             index: i;
                             play => { root.play-songs(i); }
+                            action(what) => { root.song-action("songs", i, what); }
                         }
                     }
                 }
@@ -501,7 +552,7 @@ export component AppWindow inherits Window {
                     albums-flick := Flickable {
                         property <int> columns: max(2, floor(self.width / 200px));
                         property <length> cell: self.width / self.columns;
-                        viewport-height: ceil(root.albums.length / self.columns) * (self.cell + 56px);
+                        content-height: ceil(root.albums.length / self.columns) * (self.cell + 56px);
                         for album[i] in root.albums: Rectangle {
                             x: mod(i, albums-flick.columns) * albums-flick.cell;
                             y: floor(i / albums-flick.columns) * (albums-flick.cell + 56px);
@@ -530,7 +581,7 @@ export component AppWindow inherits Window {
                     artists-flick := Flickable {
                         property <int> columns: max(2, floor(self.width / 180px));
                         property <length> cell: self.width / self.columns;
-                        viewport-height: ceil(root.artists.length / self.columns) * (self.cell + 48px);
+                        content-height: ceil(root.artists.length / self.columns) * (self.cell + 48px);
                         for artist[i] in root.artists: Rectangle {
                             x: mod(i, artists-flick.columns) * artists-flick.cell;
                             y: floor(i / artists-flick.columns) * (artists-flick.cell + 48px);
@@ -551,6 +602,11 @@ export component AppWindow inherits Window {
                 }
 
                 // Album or artist page
+                if !root.has-video && (root.page == "album" || root.page == "artist"): Rectangle {
+                    height: 340px;
+                    y: 0;
+                    background: @linear-gradient(180deg, root.detail-tint 0%, Theme.background 100%);
+                }
                 if !root.has-video && (root.page == "album" || root.page == "artist"): VerticalLayout {
                     padding: 28px;
                     padding-bottom: 0;
@@ -593,20 +649,15 @@ export component AppWindow inherits Window {
                             show-album: root.page == "artist";
                             use-track-no: root.page == "album";
                             play => { root.play-detail(i); }
+                            action(what) => { root.song-action("detail", i, what); }
                         }
                     }
                 }
 
                 // Now playing with lyrics
                 if !root.has-video && root.page == "now": Rectangle {
-                    if root.track-has-cover: Image {
-                        width: parent.width;
-                        height: parent.height;
-                        source: root.track-cover;
-                        image-fit: cover;
-                        opacity: 0.25;
-                    }
-                    Rectangle { background: @linear-gradient(180deg, #0B0E14a0 0%, #0B0E14f0 100%); }
+                    background: @linear-gradient(160deg, root.tint 0%, root.tint.mix(Theme.background, 0.45) 45%, Theme.background 100%);
+                    animate background { duration: 600ms; }
                     HorizontalLayout {
                         padding: 48px;
                         spacing: 56px;
@@ -624,6 +675,50 @@ export component AppWindow inherits Window {
                             plain: root.plain-lyrics;
                             has-track: root.has-track;
                             line-clicked(i) => { root.lyric-clicked(i); }
+                        }
+                    }
+                }
+
+                // Queue
+                if !root.has-video && root.page == "queue": VerticalLayout {
+                    padding: 28px;
+                    padding-bottom: 0;
+                    spacing: 14px;
+                    PageTitle { title: "Queue"; subtitle: root.upcoming.length == 1 ? "1 song up next" : root.upcoming.length + " songs up next"; }
+                    Text { text: "Now playing"; font-size: 18px; font-weight: 700; color: Theme.text-primary; }
+                    if !root.has-track: Text { text: "Nothing is playing."; color: Theme.text-secondary; }
+                    if root.has-track: Rectangle {
+                        height: 64px;
+                        border-radius: 8px;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 14px;
+                            Cover { width: 44px; height: 44px; source: root.track-cover; has-image: root.track-has-cover; }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: root.track-title; color: Theme.accent; font-weight: 600; overflow: elide; }
+                                Text { text: root.track-artist; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        Text { text: "Next up"; font-size: 18px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.upcoming.length > 0: Button { text: "Clear"; clicked => { root.queue-clear(); } }
+                    }
+                    if root.upcoming.length == 0: Text {
+                        text: "Nothing else is queued. Right-click any song and choose Play next or Add to queue.";
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                    ListView {
+                        for song[i] in root.upcoming: SongItem {
+                            song: song;
+                            index: i;
+                            in-queue: true;
+                            play => { root.queue-jump(i); }
+                            action(what) => { root.song-action("queue", i, what); }
                         }
                     }
                 }
@@ -675,10 +770,13 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Player bar
+            // Player bar (floats over the video in full screen)
             Rectangle {
                 height: 92px;
-                background: Theme.player-bar;
+                y: root.fullscreen && !root.controls-shown ? main.height : main.height - 92px;
+                animate y { duration: 180ms; easing: ease-out; }
+                background: root.fullscreen ? #0B0E14d8 : Theme.player-bar;
+                TouchArea { changed mouse-x => { root.pointer-moved(); } }
                 Rectangle { y: 0; height: 1px; background: Theme.border; }
                 HorizontalLayout {
                     padding-left: 16px;
@@ -745,6 +843,17 @@ export component AppWindow inherits Window {
                             active: root.page == "now";
                             clicked => { root.navigate("now"); }
                         }
+                        IconButton {
+                            icon: @image-url("icons/queue.svg");
+                            icon-size: 18px;
+                            active: root.page == "queue";
+                            clicked => { root.navigate("queue"); }
+                        }
+                        if root.has-video: IconButton {
+                            icon: root.fullscreen ? @image-url("icons/exit-fullscreen.svg") : @image-url("icons/fullscreen.svg");
+                            icon-size: 18px;
+                            clicked => { root.toggle-fullscreen(); }
+                        }
                         VerticalLayout {
                             alignment: center;
                             Image { source: @image-url("icons/volume.svg"); width: 18px; height: 18px; colorize: Theme.text-primary; }
@@ -762,5 +871,6 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
     }
 }

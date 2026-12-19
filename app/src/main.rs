@@ -6,14 +6,15 @@ mod models;
 mod queue;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
-use waves_library::{format_duration, Library, Paths, Sort, Track, TrackFilter};
+use waves_library::{cover_tint, format_duration, Album, Library, Paths, Sort, Track, TrackFilter};
 use waves_lyrics::LyricsSync;
 use waves_player::{MediaEngine, PlaybackState, VideoFrame, VlcEngine};
 
@@ -33,6 +34,10 @@ struct App {
     images: Rc<ImageCache>,
     songs: Rc<SongModel>,
     detail: Rc<SongModel>,
+    upcoming: Rc<SongModel>,
+    tints: HashMap<PathBuf, slint::Color>,
+    last_pointer: Instant,
+    toast_until: Option<Instant>,
     albums: Vec<waves_library::Album>,
     artists: Vec<waves_library::Artist>,
     search: String,
@@ -40,6 +45,27 @@ struct App {
     lyrics: LyricsSync,
     last_state: PlaybackState,
     scanning: bool,
+}
+
+const DEFAULT_TINT: slint::Color = slint::Color::from_rgb_u8(40, 48, 64);
+
+/// Opens the system file manager with the file selected.
+fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        }
+    }
 }
 
 fn library_error(ui: &AppWindow, e: impl std::fmt::Display) {
@@ -82,8 +108,94 @@ impl App {
         ui.set_detail_subtitle(subtitle.into());
         ui.set_detail_has_cover(image.is_some());
         ui.set_detail_cover(image.unwrap_or_default());
+        ui.set_detail_tint(self.tint(cover.as_deref()));
         self.detail.set_tracks(tracks);
         self.detail.set_playing(self.queue.current().map(|t| t.path.as_path()));
+    }
+
+    fn tint(&mut self, cover: Option<&Path>) -> slint::Color {
+        let Some(path) = cover else { return DEFAULT_TINT };
+        *self.tints.entry(path.to_path_buf()).or_insert_with(|| {
+            cover_tint(path).map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or(DEFAULT_TINT)
+        })
+    }
+
+    fn refresh_queue(&self) {
+        self.upcoming.set_tracks(self.queue.upcoming());
+    }
+
+    fn open_album(&mut self, ui: &AppWindow, album: Album) {
+        let filter = TrackFilter { album: Some((album.name.clone(), album.artist.clone())), ..Default::default() };
+        let tracks = self.lib.tracks(&filter).unwrap_or_default();
+        let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
+        let year = if album.year > 0 { format!(" · {}", album.year) } else { String::new() };
+        let subtitle = format!("{}{} · {} songs · {}", album.artist, year, tracks.len(), format_duration(total));
+        self.show_detail(ui, "ALBUM", album.name.clone(), subtitle, tracks, album.cover.clone());
+        ui.set_page("album".into());
+    }
+
+    fn open_artist(&mut self, ui: &AppWindow, artist: waves_library::Artist) {
+        let filter = TrackFilter { artist: Some(artist.name.clone()), sort: Sort::Album, ..Default::default() };
+        let tracks = self.lib.tracks(&filter).unwrap_or_default();
+        let subtitle = format!("{} albums · {} songs", artist.album_count, tracks.len());
+        self.show_detail(ui, "ARTIST", artist.name.clone(), subtitle, tracks, artist.cover.clone());
+        ui.set_page("artist".into());
+    }
+
+    /// A right-click menu choice on a song in one of the lists.
+    fn song_action(&mut self, ui: &AppWindow, list: &str, i: usize, action: &str) {
+        let track = match list {
+            "songs" => self.songs.track(i),
+            "detail" => self.detail.track(i),
+            "queue" => self.upcoming.track(i),
+            _ => None,
+        };
+        let Some(track) = track else { return };
+        match action {
+            "play-next" | "add" => {
+                let start = if action == "add" { self.queue.add(track.clone()) } else { self.queue.play_next(track.clone()) };
+                if start {
+                    self.play_current(ui);
+                } else {
+                    let msg = if action == "add" { "Added to the queue" } else { "Plays next" };
+                    ui.set_status_message(format!("{msg}: {}", track.display_title()).into());
+                    self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+                }
+                self.refresh_queue();
+            }
+            "remove" if list == "queue" => {
+                self.queue.remove_upcoming(i);
+                self.refresh_queue();
+            }
+            "album" => {
+                let owner = track.album_owner().to_string();
+                let found = self
+                    .albums
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(&track.album) && a.artist.eq_ignore_ascii_case(&owner))
+                    .cloned();
+                match found {
+                    Some(album) => self.open_album(ui, album),
+                    None => ui.set_status_message("This song isn't on an album in your library".into()),
+                }
+            }
+            "artist" => {
+                let owner = track.album_owner().to_string();
+                match self.artists.iter().find(|a| a.name.eq_ignore_ascii_case(&owner)).cloned() {
+                    Some(artist) => self.open_artist(ui, artist),
+                    None => ui.set_status_message("This artist isn't in your library".into()),
+                }
+            }
+            "folder" => show_in_folder(&track.path),
+            _ => {}
+        }
+    }
+
+    fn set_fullscreen(&mut self, ui: &AppWindow, on: bool) {
+        ui.window().set_fullscreen(on);
+        ui.set_fullscreen(on);
+        ui.set_controls_shown(true);
+        self.last_pointer = Instant::now();
     }
 
     fn play_current(&mut self, ui: &AppWindow) {
@@ -105,6 +217,7 @@ impl App {
         let cover = self.images.get(track.cover.as_deref());
         ui.set_track_has_cover(cover.is_some());
         ui.set_track_cover(cover.unwrap_or_default());
+        ui.set_tint(self.tint(track.cover.as_deref()));
 
         self.lyrics = LyricsSync::load_sidecar(&track.path).unwrap_or_default();
         let rows: Vec<LyricRow> = self.lyrics.lyrics.lines.iter().map(|l| LyricRow { text: l.text.clone().into() }).collect();
@@ -114,6 +227,7 @@ impl App {
 
         self.songs.set_playing(Some(&track.path));
         self.detail.set_playing(Some(&track.path));
+        self.refresh_queue();
         self.last_state = PlaybackState::Opening;
     }
 
@@ -131,7 +245,7 @@ impl App {
     }
 
     fn sync_ui_flags(&self, ui: &AppWindow) {
-        ui.set_shuffle(self.queue.shuffle);
+        ui.set_shuffle(self.queue.shuffle());
         ui.set_repeat_mode(match self.queue.repeat {
             Repeat::Off => 0,
             Repeat::All => 1,
@@ -195,6 +309,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let images = Rc::new(ImageCache::default());
     let songs = SongModel::new(images.clone());
     let detail = SongModel::new(images.clone());
+    let upcoming = SongModel::new(images.clone());
+    ui.set_upcoming(ModelRc::from(upcoming.clone() as Rc<dyn Model<Data = SongRow>>));
     ui.set_songs(ModelRc::from(songs.clone() as Rc<dyn Model<Data = SongRow>>));
     ui.set_detail_songs(ModelRc::from(detail.clone() as Rc<dyn Model<Data = SongRow>>));
 
@@ -205,6 +321,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         images,
         songs,
         detail,
+        upcoming,
+        tints: HashMap::new(),
+        last_pointer: Instant::now(),
+        toast_until: None,
         albums: Vec::new(),
         artists: Vec::new(),
         search: String::new(),
@@ -289,10 +409,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     ui.on_shuffle_songs(with_app!(ui, a, {
         let tracks = a.songs.tracks();
-        a.queue.shuffle = true;
-        a.queue.set(tracks, 0);
-        let start = a.queue.random_start();
-        a.queue.index = (!a.queue.tracks.is_empty()).then_some(start);
+        a.queue.set_shuffled(tracks);
         a.play_current(&ui);
         a.sync_ui_flags(&ui);
     }));
@@ -309,10 +426,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     ui.on_shuffle_detail(with_app!(ui, a, {
         let tracks = a.detail.tracks();
-        a.queue.shuffle = true;
-        a.queue.set(tracks, 0);
-        let start = a.queue.random_start();
-        a.queue.index = (!a.queue.tracks.is_empty()).then_some(start);
+        a.queue.set_shuffled(tracks);
         a.play_current(&ui);
         a.sync_ui_flags(&ui);
     }));
@@ -322,14 +436,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |i| {
             if let Some(ui) = weak.upgrade() {
                 let mut a = app.borrow_mut();
-                let Some(album) = a.albums.get(i as usize).cloned() else { return };
-                let filter = TrackFilter { album: Some((album.name.clone(), album.artist.clone())), ..Default::default() };
-                let tracks = a.lib.tracks(&filter).unwrap_or_default();
-                let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
-                let year = if album.year > 0 { format!(" · {}", album.year) } else { String::new() };
-                let subtitle = format!("{}{} · {} songs · {}", album.artist, year, tracks.len(), format_duration(total));
-                a.show_detail(&ui, "ALBUM", album.name.clone(), subtitle, tracks, album.cover.clone());
-                ui.set_page("album".into());
+                if let Some(album) = a.albums.get(i as usize).cloned() {
+                    a.open_album(&ui, album);
+                }
             }
         }
     });
@@ -339,12 +448,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |i| {
             if let Some(ui) = weak.upgrade() {
                 let mut a = app.borrow_mut();
-                let Some(artist) = a.artists.get(i as usize).cloned() else { return };
-                let filter = TrackFilter { artist: Some(artist.name.clone()), sort: Sort::Album, ..Default::default() };
-                let tracks = a.lib.tracks(&filter).unwrap_or_default();
-                let subtitle = format!("{} albums · {} songs", artist.album_count, tracks.len());
-                a.show_detail(&ui, "ARTIST", artist.name.clone(), subtitle, tracks, artist.cover.clone());
-                ui.set_page("artist".into());
+                if let Some(artist) = a.artists.get(i as usize).cloned() {
+                    a.open_artist(&ui, artist);
+                }
+            }
+        }
+    });
+    ui.on_song_action({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |list, i, action| {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow_mut().song_action(&ui, &list, i.max(0) as usize, &action);
+            }
+        }
+    });
+    ui.on_queue_jump({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i| {
+            if let Some(ui) = weak.upgrade() {
+                let mut a = app.borrow_mut();
+                if a.queue.jump(i.max(0) as usize).is_some() {
+                    a.play_current(&ui);
+                }
+            }
+        }
+    });
+    ui.on_queue_clear(with_app!(ui, a, {
+        a.queue.clear_upcoming();
+        a.refresh_queue();
+        let _ = &ui;
+    }));
+    ui.on_toggle_fullscreen(with_app!(ui, a, {
+        let on = !ui.get_fullscreen();
+        a.set_fullscreen(&ui, on);
+    }));
+    ui.on_exit_fullscreen(with_app!(ui, a, {
+        if ui.get_fullscreen() {
+            a.set_fullscreen(&ui, false);
+        }
+    }));
+    ui.on_pointer_moved(with_app!(ui, a, {
+        a.last_pointer = Instant::now();
+        if !ui.get_controls_shown() {
+            ui.set_controls_shown(true);
+        }
+    }));
+    ui.on_seek_by({
+        let app = app.clone();
+        move |delta| {
+            let mut a = app.borrow_mut();
+            let pos = a.engine.position_ms() as i64 + delta as i64;
+            a.engine.seek(pos.max(0) as u64);
+        }
+    });
+    ui.on_volume_by({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |delta| {
+            if let Some(ui) = weak.upgrade() {
+                let v = (ui.get_volume() + delta as f32).clamp(0.0, 100.0);
+                ui.set_volume(v);
+                app.borrow_mut().engine.set_volume(v.round() as u32);
             }
         }
     });
@@ -439,7 +605,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |ms| app.borrow_mut().engine.seek(ms.max(0.0) as u64)
     });
     ui.on_toggle_shuffle(with_app!(ui, a, {
-        a.queue.shuffle = !a.queue.shuffle;
+        let on = !a.queue.shuffle();
+        a.queue.set_shuffle(on);
+        a.refresh_queue();
         a.sync_ui_flags(&ui);
     }));
     ui.on_cycle_repeat(with_app!(ui, a, {
@@ -496,7 +664,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_position_text(format_duration(pos).into());
             ui.set_duration_text(format_duration(dur).into());
             ui.set_playing(matches!(state, PlaybackState::Playing | PlaybackState::Opening));
-            ui.set_has_video(a.engine.has_video());
+            if a.toast_until.is_some_and(|t| Instant::now() > t) {
+                a.toast_until = None;
+                ui.set_status_message(SharedString::new());
+            }
+            let has_video = a.engine.has_video();
+            ui.set_has_video(has_video);
+            if ui.get_fullscreen() {
+                if !has_video && !matches!(state, PlaybackState::Opening) {
+                    a.set_fullscreen(&ui, false);
+                } else if ui.get_controls_shown()
+                    && matches!(state, PlaybackState::Playing)
+                    && a.last_pointer.elapsed() > Duration::from_millis(2500)
+                {
+                    ui.set_controls_shown(false);
+                }
+            }
             if let Some(changed) = a.lyrics.update(pos) {
                 ui.set_current_line(changed.map(|i| i as i32).unwrap_or(-1));
             }

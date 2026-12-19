@@ -18,7 +18,16 @@ Workspace: `crates/lyrics`, `crates/player-core`, `crates/library`, `app`.
 
 ## Status
 
-Proof of the hard part: video from libVLC plays inside the Slint window with UI drawn over it, and `.lrc` lyrics follow the player's clock. Library, playlists and the rest of the screens come next.
+Working now:
+
+- **Library:** pick your music folders; Waves reads tags and covers (lofty) into a local SQLite database. Songs, Albums and Artists views, album and artist pages, search.
+- **Now playing:** big cover, synced `.lrc` lyrics (click a line to jump), background tinted from the cover.
+- **Queue:** shuffle, repeat, repeat-one, a Queue page to jump, remove or clear. Right-click any song for Play next, Add to queue, Go to album, Go to artist, Show in folder.
+- **Video:** plays inside the window; double-click or press F for full screen, where the controls hide after a moment.
+
+Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Right seek 5 s, Up/Down volume, N next, P previous.
+
+Next: song videos (a video file beside the song, or from YouTube), playlists, equalizer, audio device choice, media keys.
 
 ## Running on Windows
 

@@ -53,6 +53,10 @@ impl SongModel {
         self.tracks.borrow().clone()
     }
 
+    pub fn track(&self, i: usize) -> Option<Track> {
+        self.tracks.borrow().get(i).cloned()
+    }
+
     pub fn len(&self) -> usize {
         self.tracks.borrow().len()
     }
