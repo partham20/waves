@@ -75,7 +75,7 @@ struct App {
     audio_tracks: Vec<TrackInfo>,
     online_lyrics: bool,
     /// Online lyrics found on a worker thread: (song, text or None).
-    lyrics_slot: Arc<Mutex<Option<(PathBuf, Option<String>)>>>,
+    lyrics_slot: LyricsSlot,
     subtitle_tracks: Vec<TrackInfo>,
     search: String,
     queue: Queue,
@@ -89,6 +89,9 @@ enum StreamFor {
     SongVideo(PathBuf),
     Link(String),
 }
+
+/// Where a worker thread leaves lyrics it found online: (song, text).
+type LyricsSlot = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
 
 /// Where a worker thread leaves a finished web lookup.
 type StreamSlot = Arc<Mutex<Option<(StreamFor, Result<Stream, String>)>>>;
