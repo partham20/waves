@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lyrics", "crates/player-core", "crates/library", "app"]
+members = ["crates/lyrics", "crates/player-core", "crates/library", "crates/online", "app"]
 
 [workspace.package]
 version = "0.2.0"
@@ -13,6 +13,7 @@ rust-version = "1.80"
 waves-lyrics = { path = "crates/lyrics" }
 waves-player = { path = "crates/player-core" }
 waves-library = { path = "crates/library" }
+waves-online = { path = "crates/online" }
 
 [profile.release]
 lto = "thin"

@@ -27,7 +27,10 @@ Working now:
 
 Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Right seek 5 s, Up/Down volume, N next, P previous.
 
-Next: song videos (a video file beside the song, or from YouTube), playlists, equalizer, audio device choice, media keys.
+- **Song videos:** on Now playing, **Watch the video** plays a video file that sits next to the song with the same name (`City Lights.mp4` beside `City Lights.mp3`). Without one, **Find the video on YouTube** streams it through yt-dlp. Either way it picks up where the song was, the lyrics show as captions, and **Back to the song** returns to the audio.
+- **Open link…:** paste a YouTube link (or any stream address) to play it.
+
+Next: playlists, equalizer, audio device choice, media keys, video thumbnails.
 
 ## Running on Windows
 

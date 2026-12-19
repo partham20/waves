@@ -35,6 +35,9 @@ pub enum EngineError {
 /// What Waves needs from a playback engine.
 pub trait MediaEngine: Send {
     fn open(&mut self, path: &Path) -> Result<(), EngineError>;
+    /// Opens a network stream. `audio` is a separate audio stream to play with
+    /// it (web video often comes as video-only plus audio-only streams).
+    fn open_location(&mut self, url: &str, audio: Option<&str>) -> Result<(), EngineError>;
     fn play(&mut self);
     fn pause(&mut self);
     fn toggle(&mut self) {

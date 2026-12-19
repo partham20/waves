@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
-use waves_library::{cover_tint, format_duration, Album, Library, Paths, Sort, Track, TrackFilter};
+use waves_library::{cover_tint, find_video, format_duration, Album, Library, Paths, Sort, Track, TrackFilter};
+use waves_online::{is_web_link, Stream};
 use waves_lyrics::LyricsSync;
 use waves_player::{MediaEngine, PlaybackState, VideoFrame, VlcEngine};
 
@@ -38,6 +39,18 @@ struct App {
     tints: HashMap<PathBuf, slint::Color>,
     last_pointer: Instant,
     toast_until: Option<Instant>,
+    has_ytdlp: bool,
+    /// Web streams found for links and for songs' videos, by link or song path.
+    streams: HashMap<String, Stream>,
+    /// A web lookup that finished on a worker thread, waiting for the UI thread.
+    stream_slot: StreamSlot,
+    looking: bool,
+    /// Playing the current song's video instead of the song.
+    watching: bool,
+    /// Where to seek once the newly opened media starts playing.
+    pending_seek: Option<u64>,
+    /// Song position when the video started, to come back to if it fails.
+    watch_from: u64,
     albums: Vec<waves_library::Album>,
     artists: Vec<waves_library::Artist>,
     search: String,
@@ -45,6 +58,19 @@ struct App {
     lyrics: LyricsSync,
     last_state: PlaybackState,
     scanning: bool,
+}
+
+/// What a web lookup was for.
+enum StreamFor {
+    SongVideo(PathBuf),
+    Link(String),
+}
+
+/// Where a worker thread leaves a finished web lookup.
+type StreamSlot = Arc<Mutex<Option<(StreamFor, Result<Stream, String>)>>>;
+
+fn path_key(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
 }
 
 const DEFAULT_TINT: slint::Color = slint::Color::from_rgb_u8(40, 48, 64);
@@ -158,8 +184,7 @@ impl App {
                     self.play_current(ui);
                 } else {
                     let msg = if action == "add" { "Added to the queue" } else { "Plays next" };
-                    ui.set_status_message(format!("{msg}: {}", track.display_title()).into());
-                    self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+                    self.toast(ui, format!("{msg}: {}", track.display_title()));
                 }
                 self.refresh_queue();
             }
@@ -191,6 +216,133 @@ impl App {
         }
     }
 
+    fn toast(&mut self, ui: &AppWindow, text: impl Into<SharedString>) {
+        ui.set_status_message(text.into());
+        self.toast_until = Some(Instant::now() + Duration::from_secs(4));
+    }
+
+    /// Runs yt-dlp off the UI thread; the answer comes back through
+    /// `stream-ready-internal`.
+    fn lookup(&mut self, ui: &AppWindow, target: String, what: StreamFor) {
+        self.looking = true;
+        ui.set_video_busy(true);
+        let slot = self.stream_slot.clone();
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let result = waves_online::resolve(&target).map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some((what, result));
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_stream_ready_internal();
+                }
+            });
+        });
+    }
+
+    fn stream_ready(&mut self, ui: &AppWindow) {
+        let Some((what, result)) = self.stream_slot.lock().unwrap().take() else { return };
+        self.looking = false;
+        ui.set_video_busy(false);
+        match (what, result) {
+            (StreamFor::SongVideo(song), Ok(stream)) => {
+                self.streams.insert(path_key(&song), stream);
+                // Only if that song is still the one playing.
+                if self.queue.current().is_some_and(|t| t.path == song) {
+                    self.start_song_video(ui);
+                }
+            }
+            (StreamFor::SongVideo(_), Err(e)) => self.toast(ui, format!("Couldn't find the video: {e}")),
+            (StreamFor::Link(link), result) => {
+                let track = match &result {
+                    Ok(s) => Track {
+                        title: if s.title.is_empty() { link.clone() } else { s.title.clone() },
+                        artist: s.uploader.clone(),
+                        duration_ms: s.duration_ms,
+                        path: PathBuf::from(&link),
+                        ..Default::default()
+                    },
+                    // Not something yt-dlp knows: libVLC may still play the address itself.
+                    Err(_) => Track { title: link.clone(), path: PathBuf::from(&link), ..Default::default() },
+                };
+                if let Ok(s) = result {
+                    self.streams.insert(link, s);
+                }
+                self.play_list(ui, vec![track], 0);
+                ui.set_page("now".into());
+            }
+        }
+    }
+
+    /// Switches from the current song to its video, at the same moment.
+    fn watch_video(&mut self, ui: &AppWindow) {
+        let Some(track) = self.queue.current().cloned() else { return };
+        if let Some(video) = find_video(&track.path) {
+            let pos = self.engine.position_ms();
+            if self.engine.open(&video).is_ok() {
+                self.engine.play();
+                self.pending_seek = Some(pos);
+                self.set_watching(ui, true);
+            }
+        } else if self.streams.contains_key(&path_key(&track.path)) {
+            self.start_song_video(ui);
+        } else if !self.looking {
+            let query = waves_online::song_search(&track.display_artist(), &track.display_title());
+            self.lookup(ui, query, StreamFor::SongVideo(track.path.clone()));
+        }
+    }
+
+    fn start_song_video(&mut self, ui: &AppWindow) {
+        let Some(track) = self.queue.current() else { return };
+        let Some(stream) = self.streams.get(&path_key(&track.path)).cloned() else { return };
+        let pos = self.engine.position_ms();
+        match self.engine.open_location(&stream.video, stream.audio.as_deref()) {
+            Ok(()) => {
+                self.engine.play();
+                self.pending_seek = Some(pos);
+                self.set_watching(ui, true);
+            }
+            Err(e) => self.toast(ui, e.to_string()),
+        }
+    }
+
+    fn back_to_song(&mut self, ui: &AppWindow) {
+        let Some(track) = self.queue.current().cloned() else { return };
+        let pos = match self.engine.position_ms() {
+            0 => self.watch_from,
+            p => p,
+        };
+        if self.engine.open(&track.path).is_ok() {
+            self.engine.play();
+            self.pending_seek = Some(pos);
+        }
+        self.set_watching(ui, false);
+    }
+
+    fn set_watching(&mut self, ui: &AppWindow, on: bool) {
+        if on {
+            self.watch_from = self.pending_seek.unwrap_or(0);
+        }
+        self.watching = on;
+        ui.set_watching_video(on);
+        self.last_state = PlaybackState::Opening;
+    }
+
+    fn open_link(&mut self, ui: &AppWindow, link: &str) {
+        let link = link.trim().to_string();
+        if !is_web_link(&link) {
+            self.toast(ui, "That doesn't look like a web link (it should start with https://)");
+            return;
+        }
+        if self.has_ytdlp {
+            self.toast(ui, "Opening the link…");
+            self.lookup(ui, link.clone(), StreamFor::Link(link));
+        } else {
+            let track = Track { title: link.clone(), path: PathBuf::from(&link), ..Default::default() };
+            self.play_list(ui, vec![track], 0);
+            ui.set_page("now".into());
+        }
+    }
+
     fn set_fullscreen(&mut self, ui: &AppWindow, on: bool) {
         ui.window().set_fullscreen(on);
         ui.set_fullscreen(on);
@@ -200,7 +352,31 @@ impl App {
 
     fn play_current(&mut self, ui: &AppWindow) {
         let Some(track) = self.queue.current().cloned() else { return };
-        match self.engine.open(&track.path) {
+        let key = path_key(&track.path);
+        let opened = if is_web_link(&key) {
+            match self.streams.get(&key) {
+                Some(s) => self.engine.open_location(&s.video, s.audio.as_deref()),
+                None => self.engine.open_location(&key, None),
+            }
+        } else {
+            self.engine.open(&track.path)
+        };
+        self.watching = false;
+        self.pending_seek = None;
+        ui.set_watching_video(false);
+        let song_video = if is_web_link(&key) {
+            ""
+        } else if find_video(&track.path).is_some() {
+            "local"
+        } else if self.has_ytdlp && waves_library::AUDIO_EXTENSIONS.iter().any(|e| {
+            track.path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))
+        }) {
+            "online"
+        } else {
+            ""
+        };
+        ui.set_song_video(song_video.into());
+        match opened {
             Ok(()) => {
                 self.engine.play();
                 ui.set_status_message(SharedString::new());
@@ -224,6 +400,7 @@ impl App {
         ui.set_lyrics(ModelRc::new(VecModel::from(rows)));
         ui.set_plain_lyrics(self.lyrics.plain.clone().unwrap_or_default().into());
         ui.set_current_line(-1);
+        ui.set_current_lyric(SharedString::new());
 
         self.songs.set_playing(Some(&track.path));
         self.detail.set_playing(Some(&track.path));
@@ -325,6 +502,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tints: HashMap::new(),
         last_pointer: Instant::now(),
         toast_until: None,
+        has_ytdlp: waves_online::find_ytdlp().is_some(),
+        streams: HashMap::new(),
+        stream_slot: Arc::default(),
+        looking: false,
+        watching: false,
+        pending_seek: None,
+        watch_from: 0,
         albums: Vec::new(),
         artists: Vec::new(),
         search: String::new(),
@@ -495,6 +679,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_controls_shown(true);
         }
     }));
+    ui.on_watch_video(with_app!(ui, a, { a.watch_video(&ui); }));
+    ui.on_back_to_song(with_app!(ui, a, { a.back_to_song(&ui); }));
+    ui.on_stream_ready_internal(with_app!(ui, a, { a.stream_ready(&ui); }));
+    ui.on_open_link({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |link| {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow_mut().open_link(&ui, &link);
+            }
+        }
+    });
+    ui.on_update_ytdlp({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_ytdlp_status("Updating yt-dlp…".into());
+            }
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let text = match waves_online::update_ytdlp() {
+                    Ok(line) => format!("{line}. Version {}.", waves_online::ytdlp_version().unwrap_or_default()),
+                    Err(e) => format!("Couldn't update yt-dlp: {e}"),
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_ytdlp_status(text.into());
+                    }
+                });
+            });
+        }
+    });
     ui.on_seek_by({
         let app = app.clone();
         move |delta| {
@@ -647,6 +863,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_page(page.into());
     }
     start_scan(&app, &ui);
+    {
+        // yt-dlp takes a moment to start, so ask for its version off the UI thread.
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let text = match waves_online::ytdlp_version() {
+                Some(v) => format!("Waves finds song videos on YouTube with yt-dlp, version {v}. If videos stop being found, update it."),
+                None => "yt-dlp wasn't found, so Waves can't look for videos on YouTube. It comes with the Windows download, next to Waves.exe.".to_string(),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_ytdlp_status(text.into());
+                }
+            });
+        });
+    }
 
     // Poll the engine for the clock and state; lyrics follow the player's time.
     let timer = slint::Timer::default();
@@ -668,6 +899,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 a.toast_until = None;
                 ui.set_status_message(SharedString::new());
             }
+            if state == PlaybackState::Playing {
+                if let Some(t) = a.pending_seek.take() {
+                    a.engine.seek(t);
+                }
+            }
             let has_video = a.engine.has_video();
             ui.set_has_video(has_video);
             if ui.get_fullscreen() {
@@ -682,10 +918,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(changed) = a.lyrics.update(pos) {
                 ui.set_current_line(changed.map(|i| i as i32).unwrap_or(-1));
+                let text = changed.and_then(|i| a.lyrics.lyrics.lines.get(i)).map(|l| l.text.trim().to_string()).unwrap_or_default();
+                ui.set_current_lyric(if text == "♪" { String::new() } else { text }.into());
             }
             // Go on to the next song when one ends (or can't be played).
             if state != a.last_state {
                 a.last_state = state;
+                // A song's video that won't play: carry on with the song.
+                if a.watching && state == PlaybackState::Error {
+                    a.back_to_song(&ui);
+                    a.toast(&ui, "The video couldn't be played, so the song carries on");
+                    return;
+                }
                 if matches!(state, PlaybackState::Ended | PlaybackState::Error) && a.queue.advance(false).is_some() {
                     a.play_current(&ui);
                 }

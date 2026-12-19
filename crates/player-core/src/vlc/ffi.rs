@@ -49,6 +49,8 @@ extern "C" {
 
     pub fn libvlc_media_new_path(p_instance: *mut libvlc_instance_t, path: *const c_char) -> *mut libvlc_media_t;
     pub fn libvlc_media_release(p_md: *mut libvlc_media_t);
+    pub fn libvlc_media_new_location(p_instance: *mut libvlc_instance_t, psz_mrl: *const c_char) -> *mut libvlc_media_t;
+    pub fn libvlc_media_add_option(p_md: *mut libvlc_media_t, psz_options: *const c_char);
 
     pub fn libvlc_media_player_new(p_instance: *mut libvlc_instance_t) -> *mut libvlc_media_player_t;
     pub fn libvlc_media_player_release(p_mi: *mut libvlc_media_player_t);

@@ -44,9 +44,13 @@ unsafe impl Send for VlcEngine {}
 
 impl VlcEngine {
     pub fn new() -> Result<Self, EngineError> {
-        let args: Vec<CString> = ["--no-video-title-show", "--no-snapshot-preview", "--no-stats", "--quiet"]
+        // WAVES_VLC_LOG=1 prints libVLC's own log, for troubleshooting.
+        let verbose = std::env::var_os("WAVES_VLC_LOG").is_some();
+        let args: Vec<CString> = ["--no-video-title-show", "--no-snapshot-preview", "--no-stats"]
             .iter()
-            .map(|a| CString::new(*a).unwrap())
+            .copied()
+            .chain(if verbose { ["-vv"] } else { ["--quiet"] })
+            .map(|a| CString::new(a).unwrap())
             .collect();
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
         let instance = unsafe { ffi::libvlc_new(argv.len() as i32, argv.as_ptr()) };
@@ -103,6 +107,25 @@ impl MediaEngine for VlcEngine {
             return Err(EngineError::Open(native));
         }
         unsafe {
+            ffi::libvlc_media_player_set_media(self.player, media);
+            ffi::libvlc_media_release(media);
+        }
+        Ok(())
+    }
+
+    fn open_location(&mut self, url: &str, audio: Option<&str>) -> Result<(), EngineError> {
+        let c_url = CString::new(url).map_err(|_| EngineError::Open(url.to_string()))?;
+        let media = unsafe { ffi::libvlc_media_new_location(self.instance, c_url.as_ptr()) };
+        if media.is_null() {
+            return Err(EngineError::Open(url.to_string()));
+        }
+        unsafe {
+            if let Some(audio) = audio.and_then(|a| CString::new(format!(":input-slave={a}")).ok()) {
+                ffi::libvlc_media_add_option(media, audio.as_ptr());
+            }
+            // Web streams: a bit more buffer, so a slow start doesn't stutter.
+            let caching = CString::new(":network-caching=1500").unwrap();
+            ffi::libvlc_media_add_option(media, caching.as_ptr());
             ffi::libvlc_media_player_set_media(self.player, media);
             ffi::libvlc_media_release(media);
         }

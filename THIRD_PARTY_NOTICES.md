@@ -10,3 +10,7 @@ The Windows package also contains:
 | Rust crates (see Cargo.lock) | MIT / Apache-2.0 and compatible | https://crates.io |
 
 "VLC" and the VLC cone logo are trademarks of VideoLAN. Waves is an independent project and is not affiliated with or endorsed by VideoLAN.
+
+## yt-dlp
+
+The Windows download includes `yt-dlp.exe`, a separate program that Waves runs to find song videos on YouTube and to open web links. yt-dlp is released into the public domain under the Unlicense; its licence is in `licenses/yt-dlp-LICENSE.txt`. Source: https://github.com/yt-dlp/yt-dlp. Settings has an "Update yt-dlp" button, because YouTube changes often.

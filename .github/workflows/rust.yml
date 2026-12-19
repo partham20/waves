@@ -93,6 +93,25 @@ jobs:
         shell: pwsh
         run: ./scripts/check-deps.ps1 -Dist dist\Waves
 
+      # yt-dlp finds song videos on YouTube. It is a separate program (Unlicense),
+      # added after the DLL check because it carries its own runtime.
+      - name: Add yt-dlp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile dist\Waves\yt-dlp.exe
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/yt-dlp/yt-dlp/master/LICENSE' -OutFile dist\Waves\licenses\yt-dlp-LICENSE.txt
+          $v = & dist\Waves\yt-dlp.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "yt-dlp does not run" }
+          Write-Host "yt-dlp $v"
+
+      # Informational: GitHub's machines are often blocked by YouTube, so this may fail.
+      - name: Try a YouTube lookup (allowed to fail)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & dist\Waves\yt-dlp.exe --no-playlist --no-warnings -f 'bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b' --print title --print urls -- 'ytsearch1:Big Buck Bunny trailer' | Select-Object -First 1
+
       - name: Proof on Windows (clean PATH, software renderer)
         shell: pwsh
         run: |

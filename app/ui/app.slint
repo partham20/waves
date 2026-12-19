@@ -390,6 +390,13 @@ export component AppWindow inherits Window {
     in property <color> detail-tint: #283040;
     in property <bool> fullscreen;
     in property <bool> controls-shown: true;
+    // "local" (a video file next to the song), "online" (can look on YouTube), or "" (none)
+    in property <string> song-video;
+    in property <bool> watching-video;
+    in property <string> current-lyric;
+    in property <bool> video-busy;
+    in-out property <bool> link-open;
+    in property <string> ytdlp-status;
 
     callback navigate(string);
     callback search-changed(string);
@@ -420,12 +427,17 @@ export component AppWindow inherits Window {
     callback pointer-moved();
     callback seek-by(int);
     callback volume-by(int);
+    callback watch-video();
+    callback back-to-song();
+    callback open-link(string);
+    callback stream-ready-internal();
+    callback update-ytdlp();
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == " ") { root.toggle-play(); return accept; }
-            if (event.text == Key.Escape) { root.exit-fullscreen(); return accept; }
+            if (event.text == Key.Escape) { if (root.link-open) { root.link-open = false; return accept; } root.exit-fullscreen(); return accept; }
             if (event.text == "f" || event.text == "F" || event.text == Key.F11) { root.toggle-fullscreen(); return accept; }
             if (event.text == Key.RightArrow) { root.seek-by(5000); return accept; }
             if (event.text == Key.LeftArrow) { root.seek-by(-5000); return accept; }
@@ -465,6 +477,7 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 SidebarItem { text: "Open file…"; icon: @image-url("icons/open.svg"); current: false; clicked => { root.open-file(); } }
+                SidebarItem { text: "Open link…"; icon: @image-url("icons/video.svg"); current: root.link-open; clicked => { root.link-open = true; } }
                 SidebarItem { text: "Settings"; icon: @image-url("icons/settings.svg"); current: root.page == "settings"; clicked => { root.navigate("settings"); } }
             }
         }
@@ -490,11 +503,39 @@ export component AppWindow inherits Window {
                     changed mouse-y => { root.pointer-moved(); }
                     double-clicked => { root.toggle-fullscreen(); }
                 }
+                // Synced lyrics as captions over the video
+                if root.has-video && root.current-lyric != "": Rectangle {
+                    width: min(parent.width - 48px, caption.preferred-width + 32px);
+                    height: cap-layout.preferred-height;
+                    y: parent.height - self.height - (root.fullscreen && root.controls-shown ? 120px : 28px);
+                    animate y { duration: 180ms; }
+                    border-radius: 8px;
+                    background: #000000a8;
+                    cap-layout := VerticalLayout {
+                        padding: 8px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        caption := Text {
+                            text: root.current-lyric;
+                            color: white;
+                            font-size: 24px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
                 if root.has-video && root.controls-shown: Rectangle {
                     y: 0;
                     height: 72px;
                     background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%);
                     Text { x: 20px; text: root.track-title; color: white; font-size: 18px; font-weight: 600; }
+                    if root.watching-video: Button {
+                        x: parent.width - self.width - 16px;
+                        y: 12px;
+                        text: "Back to the song";
+                        clicked => { root.back-to-song(); }
+                    }
                 }
 
                 if !root.has-video && root.library-empty && root.page != "settings" && root.page != "now": VerticalLayout {
@@ -668,6 +709,15 @@ export component AppWindow inherits Window {
                             Cover { height: self.width; border-radius: 14px; source: root.track-cover; has-image: root.track-has-cover; }
                             Text { text: root.track-title; font-size: 26px; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
                             Text { text: root.track-album == "" ? root.track-artist : root.track-artist + " · " + root.track-album; font-size: 15px; color: Theme.text-secondary; wrap: word-wrap; }
+                            if root.song-video != "": HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: root.video-busy ? "Looking on YouTube…" : (root.song-video == "local" ? "Watch the video" : "Find the video on YouTube");
+                                    enabled: !root.video-busy;
+                                    icon: @image-url("icons/video.svg");
+                                    clicked => { root.watch-video(); }
+                                }
+                            }
                         }
                         LyricsView {
                             lines: root.lyrics;
@@ -752,11 +802,48 @@ export component AppWindow inherits Window {
                         Button { text: "Add folder"; primary: true; clicked => { root.add-folder(); } }
                         Button { text: "Rescan"; clicked => { root.rescan(); } }
                     }
+                    Text { text: "Videos from YouTube"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                    Text { text: root.ytdlp-status; color: Theme.text-secondary; wrap: word-wrap; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button { text: "Update yt-dlp"; clicked => { root.update-ytdlp(); } }
+                    }
                     Text { text: "About"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
                     Text {
                         text: "Waves (Rust preview). Free software under the GNU GPL, version 3 or later.\nPowered by libVLC " + root.engine-version + " from the VideoLAN project, and Slint.";
                         color: Theme.text-secondary;
                         wrap: word-wrap;
+                    }
+                }
+
+                if root.link-open: Rectangle {
+                    background: #000000a0;
+                    TouchArea { clicked => { root.link-open = false; } }
+                    Rectangle {
+                        width: min(560px, parent.width - 48px);
+                        height: 170px;
+                        border-radius: 14px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        TouchArea {}
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 12px;
+                            Text { text: "Play a link"; font-size: 18px; font-weight: 700; color: Theme.text-primary; }
+                            Text { text: "Paste a YouTube link, or the address of any stream or media file."; color: Theme.text-secondary; font-size: 12px; }
+                            link-edit := LineEdit {
+                                placeholder-text: "https://www.youtube.com/watch?v=…";
+                                accepted(text) => { root.link-open = false; root.open-link(text); }
+                                init => { self.focus(); }
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button { text: "Cancel"; clicked => { root.link-open = false; } }
+                                Button { text: "Play"; primary: true; clicked => { root.link-open = false; root.open-link(link-edit.text); } }
+                            }
+                        }
                     }
                 }
 

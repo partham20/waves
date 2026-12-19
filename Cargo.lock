@@ -4869,6 +4869,7 @@ dependencies = [
  "slint-build",
  "waves-library",
  "waves-lyrics",
+ "waves-online",
  "waves-player",
  "winresource",
 ]
@@ -4890,6 +4891,13 @@ name = "waves-lyrics"
 version = "0.2.0"
 dependencies = [
  "encoding_rs",
+]
+
+[[package]]
+name = "waves-online"
+version = "0.2.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,0 +1,9 @@
+[package]
+name = "waves-online"
+description = "Waves: find and resolve web video (YouTube and others) through yt-dlp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = "2"
