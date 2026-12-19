@@ -3,7 +3,6 @@ name: Rust build
 on:
   push:
     branches: [main, rust]
-    tags: ['v*']
   release:
     types: [published]
   pull_request:
@@ -179,7 +178,7 @@ jobs:
           path: installer/*.exe
           if-no-files-found: error
 
-      # Publishing a release on GitHub (or pushing a v* tag) attaches the
+      # Publishing a release on GitHub (tag v1.2.3) attaches the
       # installer and a zip to it, and sets the release notes.
       - name: Attach the downloads to the release
         if: startsWith(github.ref, 'refs/tags/v')
