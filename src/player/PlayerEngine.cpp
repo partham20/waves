@@ -3,6 +3,9 @@
 #include <QDir>
 #include <QSettings>
 
+#include <algorithm>
+#include <iterator>
+
 #include "library/Library.h"
 #include "library/TrackModel.h"
 #include "player/vlc.h"

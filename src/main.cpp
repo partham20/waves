@@ -4,6 +4,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QTimer>
 #include <QUrl>
 #include <QtQml>
 
@@ -65,6 +66,10 @@ int main(int argc, char *argv[])
         library.rescan(); // pick up changes since last time
     if (!files.isEmpty())
         player.openFiles(files);
+
+    // CI: start, load every screen once, then quit.
+    if (qEnvironmentVariableIsSet("WAVES_SMOKE_TEST"))
+        QTimer::singleShot(4000, &app, &QCoreApplication::quit);
 
     return app.exec();
 }
