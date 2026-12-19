@@ -9,7 +9,7 @@ mod video;
 
 pub use color::{cover_tint, tint_from_pixels, Rgb};
 pub use db::{Library, LibraryError, Sort, TrackFilter};
-pub use model::{format_duration, Album, Artist, Track};
+pub use model::{format_duration, Album, Artist, Playlist, Track};
 pub use video::{find_video, VIDEO_EXTENSIONS};
 pub use scan::{read_cover, read_track, scan, ScanReport, AUDIO_EXTENSIONS};
 

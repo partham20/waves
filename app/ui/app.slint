@@ -1,4 +1,4 @@
-import { ListView, LineEdit, Button } from "std-widgets.slint";
+import { ListView, LineEdit, Button, ScrollView, Slider, ComboBox, CheckBox } from "std-widgets.slint";
 
 // Waves' colours, shared by every component.
 export global Theme {
@@ -180,6 +180,8 @@ component SongItem inherits Rectangle {
     in property <bool> show-album: true;
     in property <bool> use-track-no: false;
     in property <bool> in-queue: false;
+    in property <bool> in-playlist: false;
+    in property <[string]> playlists;
     callback play();
     callback action(string);
     height: root.show-cover ? 58px : 48px;
@@ -191,6 +193,15 @@ component SongItem inherits Rectangle {
             MenuItem { title: "Play next"; activated => { root.action("play-next"); } }
             MenuItem { title: "Add to queue"; activated => { root.action("add"); } }
             if root.in-queue: MenuItem { title: "Remove from queue"; activated => { root.action("remove"); } }
+            Menu {
+                title: "Add to playlist";
+                MenuItem { title: "New playlist…"; activated => { root.action("new-pl"); } }
+                for name[i] in root.playlists: MenuItem { title: name; activated => { root.action("pl:" + i); } }
+            }
+            if root.in-playlist: MenuSeparator {}
+            if root.in-playlist: MenuItem { title: "Move up"; activated => { root.action("pl-up"); } }
+            if root.in-playlist: MenuItem { title: "Move down"; activated => { root.action("pl-down"); } }
+            if root.in-playlist: MenuItem { title: "Remove from this playlist"; activated => { root.action("pl-remove"); } }
             MenuSeparator {}
             MenuItem { title: "Go to album"; activated => { root.action("album"); } }
             MenuItem { title: "Go to artist"; activated => { root.action("artist"); } }
@@ -397,6 +408,21 @@ export component AppWindow inherits Window {
     in property <bool> video-busy;
     in-out property <bool> link-open;
     in property <string> ytdlp-status;
+    in property <[string]> playlist-names;
+    // Sound
+    in-out property <bool> eq-enabled;
+    in property <[string]> eq-presets;
+    in-out property <int> eq-preset-index: -1;
+    in property <[string]> eq-band-labels;
+    in-out property <[float]> eq-values;
+    in-out property <float> eq-preamp;
+    in property <[string]> audio-devices;
+    in-out property <int> audio-device-index;
+    in property <int> current-playlist: -1;
+    // Name dialog: "" closed, "new", "rename", "save-queue"
+    in-out property <string> name-dialog;
+    in-out property <string> name-dialog-initial;
+    in-out property <bool> confirm-delete;
 
     callback navigate(string);
     callback search-changed(string);
@@ -432,12 +458,22 @@ export component AppWindow inherits Window {
     callback open-link(string);
     callback stream-ready-internal();
     callback update-ytdlp();
+    callback open-playlist(int);
+    callback name-entered(string);
+    callback delete-playlist();
+    callback save-queue();
+    callback eq-toggled(bool);
+    callback eq-preset-chosen(int);
+    callback eq-band-changed(int, float);
+    callback eq-preamp-changed(float);
+    callback audio-device-chosen(int);
+    callback media-key(string);
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == " ") { root.toggle-play(); return accept; }
-            if (event.text == Key.Escape) { if (root.link-open) { root.link-open = false; return accept; } root.exit-fullscreen(); return accept; }
+            if (event.text == Key.Escape) { if (root.link-open) { root.link-open = false; return accept; } if (root.name-dialog != "") { root.name-dialog = ""; return accept; } if (root.confirm-delete) { root.confirm-delete = false; return accept; } root.exit-fullscreen(); return accept; }
             if (event.text == "f" || event.text == "F" || event.text == Key.F11) { root.toggle-fullscreen(); return accept; }
             if (event.text == Key.RightArrow) { root.seek-by(5000); return accept; }
             if (event.text == Key.LeftArrow) { root.seek-by(-5000); return accept; }
@@ -469,7 +505,22 @@ export component AppWindow inherits Window {
                 SidebarItem { text: "Artists"; icon: @image-url("icons/artist.svg"); current: root.page == "artists" || root.page == "artist"; clicked => { root.navigate("artists"); } }
                 SidebarItem { text: "Now playing"; icon: @image-url("icons/lyrics.svg"); current: root.page == "now"; clicked => { root.navigate("now"); } }
                 SidebarItem { text: "Queue"; icon: @image-url("icons/queue.svg"); current: root.page == "queue"; clicked => { root.navigate("queue"); } }
-                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-top: 14px;
+                    Text { text: "PLAYLISTS"; color: Theme.text-muted; font-size: 11px; letter-spacing: 1.5px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    IconButton { icon: @image-url("icons/plus.svg"); icon-size: 16px; clicked => { root.name-dialog-initial = ""; root.name-dialog = "new"; } }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for name[i] in root.playlist-names: SidebarItem {
+                        text: name;
+                        icon: @image-url("icons/playlist.svg");
+                        current: root.page == "playlist" && root.current-playlist == i;
+                        clicked => { root.open-playlist(i); }
+                    }
+                }
                 if root.scan-status != "": Text {
                     text: root.scan-status;
                     color: Theme.text-secondary;
@@ -578,6 +629,7 @@ export component AppWindow inherits Window {
                         for song[i] in root.songs: SongItem {
                             song: song;
                             index: i;
+                            playlists: root.playlist-names;
                             play => { root.play-songs(i); }
                             action(what) => { root.song-action("songs", i, what); }
                         }
@@ -643,16 +695,16 @@ export component AppWindow inherits Window {
                 }
 
                 // Album or artist page
-                if !root.has-video && (root.page == "album" || root.page == "artist"): Rectangle {
+                if !root.has-video && (root.page == "album" || root.page == "artist" || root.page == "playlist"): Rectangle {
                     height: 340px;
                     y: 0;
                     background: @linear-gradient(180deg, root.detail-tint 0%, Theme.background 100%);
                 }
-                if !root.has-video && (root.page == "album" || root.page == "artist"): VerticalLayout {
+                if !root.has-video && (root.page == "album" || root.page == "artist" || root.page == "playlist"): VerticalLayout {
                     padding: 28px;
                     padding-bottom: 0;
                     spacing: 18px;
-                    HorizontalLayout {
+                    if root.page != "playlist": HorizontalLayout {
                         alignment: start;
                         IconButton {
                             icon: @image-url("icons/back.svg");
@@ -681,13 +733,27 @@ export component AppWindow inherits Window {
                         alignment: start;
                         RoundAction { icon: @image-url("icons/play.svg"); clicked => { root.play-detail(0); } }
                         RoundAction { icon: @image-url("icons/shuffle.svg"); filled: false; clicked => { root.shuffle-detail(); } }
+                        if root.page == "playlist": VerticalLayout {
+                            alignment: center;
+                            Button { text: "Rename"; clicked => { root.name-dialog-initial = root.detail-title; root.name-dialog = "rename"; } }
+                        }
+                        if root.page == "playlist": VerticalLayout {
+                            alignment: center;
+                            Button { text: "Delete"; clicked => { root.confirm-delete = true; } }
+                        }
+                    }
+                    if root.page == "playlist" && root.detail-songs.length == 0: Text {
+                        text: "This playlist is empty. Right-click any song and choose Add to playlist.";
+                        color: Theme.text-secondary;
                     }
                     ListView {
                         for song[i] in root.detail-songs: SongItem {
+                            in-playlist: root.page == "playlist";
+                            playlists: root.playlist-names;
                             song: song;
                             index: i;
-                            show-cover: root.page == "artist";
-                            show-album: root.page == "artist";
+                            show-cover: root.page == "artist" || root.page == "playlist";
+                            show-album: root.page == "artist" || root.page == "playlist";
                             use-track-no: root.page == "album";
                             play => { root.play-detail(i); }
                             action(what) => { root.song-action("detail", i, what); }
@@ -755,6 +821,7 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         Text { text: "Next up"; font-size: 18px; font-weight: 700; color: Theme.text-primary; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
+                        if root.has-track: Button { text: "Save as playlist"; clicked => { root.name-dialog-initial = ""; root.name-dialog = "save-queue"; } }
                         if root.upcoming.length > 0: Button { text: "Clear"; clicked => { root.queue-clear(); } }
                     }
                     if root.upcoming.length == 0: Text {
@@ -767,6 +834,7 @@ export component AppWindow inherits Window {
                             song: song;
                             index: i;
                             in-queue: true;
+                            playlists: root.playlist-names;
                             play => { root.queue-jump(i); }
                             action(what) => { root.song-action("queue", i, what); }
                         }
@@ -774,7 +842,8 @@ export component AppWindow inherits Window {
                 }
 
                 // Settings
-                if !root.has-video && root.page == "settings": VerticalLayout {
+                if !root.has-video && root.page == "settings": ScrollView {
+                    VerticalLayout {
                     padding: 28px;
                     spacing: 14px;
                     alignment: start;
@@ -802,6 +871,72 @@ export component AppWindow inherits Window {
                         Button { text: "Add folder"; primary: true; clicked => { root.add-folder(); } }
                         Button { text: "Rescan"; clicked => { root.rescan(); } }
                     }
+
+                    Text { text: "Sound"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        Text { text: "Output"; color: Theme.text-secondary; vertical-alignment: center; width: 80px; }
+                        ComboBox {
+                            width: 360px;
+                            model: root.audio-devices;
+                            current-index <=> root.audio-device-index;
+                            selected => { root.audio-device-chosen(self.current-index); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        CheckBox {
+                            text: "Equalizer";
+                            checked <=> root.eq-enabled;
+                            toggled => { root.eq-toggled(self.checked); }
+                        }
+                        ComboBox {
+                            width: 220px;
+                            enabled: root.eq-enabled;
+                            model: root.eq-presets;
+                            current-index <=> root.eq-preset-index;
+                            selected => { root.eq-preset-chosen(self.current-index); }
+                        }
+                    }
+                    Rectangle {
+                        height: 210px;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        opacity: root.eq-enabled ? 1 : 0.45;
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                width: 56px;
+                                Slider {
+                                    orientation: vertical;
+                                    enabled: root.eq-enabled;
+                                    minimum: -20;
+                                    maximum: 20;
+                                    value: root.eq-preamp;
+                                    changed(v) => { root.eq-preamp = v; root.eq-preamp-changed(v); }
+                                }
+                                Text { text: "Preamp"; color: Theme.text-secondary; font-size: 11px; horizontal-alignment: center; }
+                            }
+                            Rectangle { width: 1px; background: Theme.border; }
+                            for label[i] in root.eq-band-labels: VerticalLayout {
+                                spacing: 6px;
+                                Slider {
+                                    orientation: vertical;
+                                    enabled: root.eq-enabled;
+                                    minimum: -20;
+                                    maximum: 20;
+                                    value: root.eq-values[i];
+                                    changed(v) => { root.eq-band-changed(i, v); }
+                                }
+                                Text { text: label; color: Theme.text-secondary; font-size: 11px; horizontal-alignment: center; }
+                            }
+                        }
+                    }
+
                     Text { text: "Videos from YouTube"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
                     Text { text: root.ytdlp-status; color: Theme.text-secondary; wrap: word-wrap; }
                     HorizontalLayout {
@@ -813,6 +948,69 @@ export component AppWindow inherits Window {
                         text: "Waves (Rust preview). Free software under the GNU GPL, version 3 or later.\nPowered by libVLC " + root.engine-version + " from the VideoLAN project, and Slint.";
                         color: Theme.text-secondary;
                         wrap: word-wrap;
+                    }
+                    }
+                }
+
+                if root.name-dialog != "": Rectangle {
+                    background: #000000a0;
+                    TouchArea { clicked => { root.name-dialog = ""; } }
+                    Rectangle {
+                        width: min(460px, parent.width - 48px);
+                        height: 150px;
+                        border-radius: 14px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        TouchArea {}
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 12px;
+                            Text {
+                                text: root.name-dialog == "rename" ? "Rename playlist" : (root.name-dialog == "save-queue" ? "Save the queue as a playlist" : "New playlist");
+                                font-size: 18px;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                            }
+                            name-edit := LineEdit {
+                                text: root.name-dialog-initial;
+                                placeholder-text: "Playlist name";
+                                accepted(text) => { root.name-entered(text); }
+                                init => { self.focus(); self.select-all(); }
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button { text: "Cancel"; clicked => { root.name-dialog = ""; } }
+                                Button { text: root.name-dialog == "rename" ? "Rename" : "Create"; primary: true; clicked => { root.name-entered(name-edit.text); } }
+                            }
+                        }
+                    }
+                }
+
+                if root.confirm-delete: Rectangle {
+                    background: #000000a0;
+                    TouchArea { clicked => { root.confirm-delete = false; } }
+                    Rectangle {
+                        width: min(460px, parent.width - 48px);
+                        height: 140px;
+                        border-radius: 14px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        TouchArea {}
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 12px;
+                            Text { text: "Delete \"" + root.detail-title + "\"?"; font-size: 18px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                            Text { text: "The songs stay in your library. Only the playlist goes."; color: Theme.text-secondary; }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button { text: "Cancel"; clicked => { root.confirm-delete = false; } }
+                                Button { text: "Delete playlist"; primary: true; clicked => { root.confirm-delete = false; root.delete-playlist(); } }
+                            }
+                        }
                     }
                 }
 

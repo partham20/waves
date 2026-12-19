@@ -32,6 +32,28 @@ pub enum EngineError {
     Open(String),
 }
 
+/// An equalizer setting: preamp and one gain per band, in dB (-20 to 20).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Equalizer {
+    pub preamp: f32,
+    pub bands: Vec<f32>,
+}
+
+/// The engine's equalizer: its bands and built-in presets.
+#[derive(Debug, Clone, Default)]
+pub struct EqualizerInfo {
+    pub band_hz: Vec<f32>,
+    pub presets: Vec<(String, Equalizer)>,
+}
+
+/// A place sound can go, like speakers or headphones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    /// Pass this back to `set_audio_device`. Empty means the system default.
+    pub id: String,
+    pub name: String,
+}
+
 /// What Waves needs from a playback engine.
 pub trait MediaEngine: Send {
     fn open(&mut self, path: &Path) -> Result<(), EngineError>;
@@ -55,6 +77,12 @@ pub trait MediaEngine: Send {
     fn position_ms(&self) -> u64;
     fn duration_ms(&self) -> u64;
     fn has_video(&self) -> bool;
+
+    fn equalizer_info(&self) -> EqualizerInfo;
+    /// None turns the equalizer off.
+    fn set_equalizer(&mut self, eq: Option<&Equalizer>);
+    fn audio_devices(&mut self) -> Vec<AudioDevice>;
+    fn set_audio_device(&mut self, id: &str);
 
     /// Where decoded video goes. Without a sink the engine may open its own window.
     fn set_video_sink(&mut self, sink: VideoSink);

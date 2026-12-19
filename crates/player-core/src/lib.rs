@@ -6,5 +6,5 @@
 mod engine;
 mod vlc;
 
-pub use engine::{EngineError, MediaEngine, PlaybackState, VideoFrame, VideoSink};
+pub use engine::{AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, VideoFrame, VideoSink};
 pub use vlc::VlcEngine;

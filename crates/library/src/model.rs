@@ -63,6 +63,15 @@ pub struct Artist {
     pub cover: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    pub track_count: u32,
+    pub duration_ms: u64,
+    pub cover: Option<PathBuf>,
+}
+
 pub fn format_duration(ms: u64) -> String {
     let s = ms / 1000;
     let (h, m, s) = (s / 3600, (s / 60) % 60, s % 60);

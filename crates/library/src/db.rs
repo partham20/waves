@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
-use crate::model::{Album, Artist, Track};
+use crate::model::{Album, Artist, Playlist, Track};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -57,6 +57,19 @@ const SCHEMA: &[&str] = &[
     CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    // v2: playlists. Items are kept by path, so they survive a rescan and
+    // can hold files (or links) that aren't in the library.
+    "CREATE TABLE IF NOT EXISTS playlists (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE TABLE IF NOT EXISTS playlist_items (
+        playlist_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        path TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_playlist_items ON playlist_items(playlist_id, position);",
 ];
 
 fn path_text(p: &Path) -> String {
@@ -271,6 +284,130 @@ impl Library {
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    // --- playlists -------------------------------------------------------
+
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.id, p.name, COUNT(i.path), COALESCE(SUM(t.duration_ms), 0),
+                    (SELECT t2.cover FROM playlist_items i2 JOIN tracks t2 ON t2.path = i2.path
+                      WHERE i2.playlist_id = p.id AND t2.cover <> '' ORDER BY i2.position LIMIT 1)
+             FROM playlists p
+             LEFT JOIN playlist_items i ON i.playlist_id = p.id
+             LEFT JOIN tracks t ON t.path = i.path
+             GROUP BY p.id ORDER BY p.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let cover: Option<String> = r.get(4)?;
+            Ok(Playlist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                track_count: r.get(2)?,
+                duration_ms: r.get::<_, i64>(3)?.max(0) as u64,
+                cover: cover.filter(|c| !c.is_empty()).map(PathBuf::from),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn create_playlist(&self, name: &str) -> Result<i64> {
+        self.conn.execute("INSERT INTO playlists(name) VALUES (?1)", [name])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) -> Result<()> {
+        self.conn.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, name])?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> Result<()> {
+        self.transaction(|lib| {
+            lib.conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
+            lib.conn.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// The playlist's songs in order. Songs that aren't in the library get
+    /// their name from the file.
+    pub fn playlist_tracks(&self, id: i64) -> Result<Vec<Track>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.path AS item_path, t.* FROM playlist_items i
+             LEFT JOIN tracks t ON t.path = i.path
+             WHERE i.playlist_id = ?1 ORDER BY i.position",
+        )?;
+        let rows = stmt.query_map([id], |r| {
+            let path: String = r.get("item_path")?;
+            if r.get::<_, Option<i64>>("id")?.is_some() {
+                track_from_row(r)
+            } else {
+                let p = PathBuf::from(&path);
+                let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(path);
+                Ok(Track { path: p, title, ..Default::default() })
+            }
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_to_playlist(&self, id: i64, paths: &[PathBuf]) -> Result<()> {
+        self.transaction(|lib| {
+            let start: i64 = lib.conn.query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            let mut stmt = lib.conn.prepare("INSERT INTO playlist_items(playlist_id, position, path) VALUES (?1, ?2, ?3)")?;
+            for (n, p) in paths.iter().enumerate() {
+                stmt.execute(params![id, start + n as i64, path_text(p)])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes the song at `index` (0-based, in play order).
+    pub fn remove_from_playlist(&self, id: i64, index: usize) -> Result<()> {
+        self.transaction(|lib| {
+            let pos: Option<i64> = lib
+                .conn
+                .query_row(
+                    "SELECT position FROM playlist_items WHERE playlist_id = ?1 ORDER BY position LIMIT 1 OFFSET ?2",
+                    params![id, index as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(pos) = pos {
+                lib.conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1 AND position = ?2", params![id, pos])?;
+                lib.conn.execute(
+                    "UPDATE playlist_items SET position = position - 1 WHERE playlist_id = ?1 AND position > ?2",
+                    params![id, pos],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Moves the song at `from` to `to` (0-based).
+    pub fn move_in_playlist(&self, id: i64, from: usize, to: usize) -> Result<()> {
+        let paths: Vec<PathBuf> = self.playlist_tracks(id)?.into_iter().map(|t| t.path).collect();
+        if from >= paths.len() || to >= paths.len() || from == to {
+            return Ok(());
+        }
+        let mut paths = paths;
+        let item = paths.remove(from);
+        paths.insert(to, item);
+        self.transaction(|lib| {
+            lib.conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
+            lib.add_to_playlist_inner(id, &paths)
+        })
+    }
+
+    fn add_to_playlist_inner(&self, id: i64, paths: &[PathBuf]) -> Result<()> {
+        let mut stmt = self.conn.prepare("INSERT INTO playlist_items(playlist_id, position, path) VALUES (?1, ?2, ?3)")?;
+        for (n, p) in paths.iter().enumerate() {
+            stmt.execute(params![id, n as i64, path_text(p)])?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -317,4 +454,25 @@ mod tests {
         lib.set_folders(&["/music".into(), "D:\\Songs".into()]).unwrap();
         assert_eq!(lib.folders().unwrap(), vec![PathBuf::from("/music"), PathBuf::from("D:\\Songs")]);
     }
+
+    #[test]
+    fn playlists_keep_order_and_outside_files() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.upsert(&track("/m/a.mp3", "A", "X", "Al", 1)).unwrap();
+        lib.upsert(&track("/m/b.mp3", "B", "X", "Al", 2)).unwrap();
+        let id = lib.create_playlist("Drive").unwrap();
+        lib.add_to_playlist(id, &["/m/b.mp3".into(), "/elsewhere/c.mp3".into(), "/m/a.mp3".into()]).unwrap();
+        let titles = |lib: &Library| lib.playlist_tracks(id).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert_eq!(titles(&lib), ["B", "c", "A"]);
+        lib.move_in_playlist(id, 2, 0).unwrap();
+        assert_eq!(titles(&lib), ["A", "B", "c"]);
+        lib.remove_from_playlist(id, 1).unwrap();
+        assert_eq!(titles(&lib), ["A", "c"]);
+        let pl = lib.playlists().unwrap();
+        assert_eq!((pl[0].name.as_str(), pl[0].track_count), ("Drive", 2));
+        lib.rename_playlist(id, "Night").unwrap();
+        lib.delete_playlist(id).unwrap();
+        assert!(lib.playlists().unwrap().is_empty());
+    }
+
 }

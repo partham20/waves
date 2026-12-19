@@ -14,3 +14,7 @@ The Windows package also contains:
 ## yt-dlp
 
 The Windows download includes `yt-dlp.exe`, a separate program that Waves runs to find song videos on YouTube and to open web links. yt-dlp is released into the public domain under the Unlicense; its licence is in `licenses/yt-dlp-LICENSE.txt`. Source: https://github.com/yt-dlp/yt-dlp. Settings has an "Update yt-dlp" button, because YouTube changes often.
+
+## souvlaki
+
+Media keys and system media controls use the souvlaki crate (MIT licence), https://github.com/Sinono3/souvlaki.

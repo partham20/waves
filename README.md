@@ -30,7 +30,12 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 - **Song videos:** on Now playing, **Watch the video** plays a video file that sits next to the song with the same name (`City Lights.mp4` beside `City Lights.mp3`). Without one, **Find the video on YouTube** streams it through yt-dlp. Either way it picks up where the song was, the lyrics show as captions, and **Back to the song** returns to the audio.
 - **Open link…:** paste a YouTube link (or any stream address) to play it.
 
-Next: playlists, equalizer, audio device choice, media keys, video thumbnails.
+- **Playlists:** create them from the sidebar, add songs by right-clicking (Add to playlist), reorder with Move up/down, rename or delete. The Queue page can save the queue as a playlist.
+- **Sound:** in Settings, choose the output device and turn on the 10-band equalizer with VLC's presets.
+- **Remembers** volume, shuffle, repeat, equalizer and output device.
+- **Media keys:** keyboard media keys and the Windows media overlay (MPRIS on Linux) play, pause and skip.
+
+Next: video thumbnails, playback speed, subtitles and audio tracks for video, then online lyrics (LRCLIB), word-by-word lyrics and an installer.
 
 ## Running on Windows
 

@@ -16,6 +16,18 @@ pub struct libvlc_media_player_t {
     _private: [u8; 0],
 }
 
+#[repr(C)]
+pub struct libvlc_equalizer_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct libvlc_audio_output_device_t {
+    pub p_next: *mut libvlc_audio_output_device_t,
+    pub psz_device: *mut c_char,
+    pub psz_description: *mut c_char,
+}
+
 // libvlc_state_t
 pub const LIBVLC_OPENING: c_int = 1;
 pub const LIBVLC_BUFFERING: c_int = 2;
@@ -76,4 +88,21 @@ extern "C" {
         setup: libvlc_video_format_cb,
         cleanup: libvlc_video_cleanup_cb,
     );
+
+    pub fn libvlc_audio_equalizer_get_preset_count() -> c_uint;
+    pub fn libvlc_audio_equalizer_get_preset_name(u_index: c_uint) -> *const c_char;
+    pub fn libvlc_audio_equalizer_get_band_count() -> c_uint;
+    pub fn libvlc_audio_equalizer_get_band_frequency(u_index: c_uint) -> f32;
+    pub fn libvlc_audio_equalizer_new() -> *mut libvlc_equalizer_t;
+    pub fn libvlc_audio_equalizer_new_from_preset(u_index: c_uint) -> *mut libvlc_equalizer_t;
+    pub fn libvlc_audio_equalizer_release(p_equalizer: *mut libvlc_equalizer_t);
+    pub fn libvlc_audio_equalizer_set_preamp(p_equalizer: *mut libvlc_equalizer_t, f_preamp: f32) -> c_int;
+    pub fn libvlc_audio_equalizer_get_preamp(p_equalizer: *mut libvlc_equalizer_t) -> f32;
+    pub fn libvlc_audio_equalizer_set_amp_at_index(p_equalizer: *mut libvlc_equalizer_t, f_amp: f32, u_band: c_uint) -> c_int;
+    pub fn libvlc_audio_equalizer_get_amp_at_index(p_equalizer: *mut libvlc_equalizer_t, u_band: c_uint) -> f32;
+    pub fn libvlc_media_player_set_equalizer(p_mi: *mut libvlc_media_player_t, p_equalizer: *mut libvlc_equalizer_t) -> c_int;
+
+    pub fn libvlc_audio_output_device_enum(mp: *mut libvlc_media_player_t) -> *mut libvlc_audio_output_device_t;
+    pub fn libvlc_audio_output_device_list_release(p_list: *mut libvlc_audio_output_device_t);
+    pub fn libvlc_audio_output_device_set(mp: *mut libvlc_media_player_t, module: *const c_char, device_id: *const c_char);
 }

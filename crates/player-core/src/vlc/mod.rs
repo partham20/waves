@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::engine::{EngineError, MediaEngine, PlaybackState, VideoFrame, VideoSink};
+use crate::engine::{AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, VideoFrame, VideoSink};
 
 /// Biggest picture we ask libVLC for; larger video is scaled down by libVLC.
 const MAX_WIDTH: u32 = 1920;
@@ -185,6 +185,83 @@ impl MediaEngine for VlcEngine {
     fn set_video_sink(&mut self, sink: VideoSink) {
         *self.video.sink.lock() = Some(sink);
         self.install_video_callbacks();
+    }
+
+    fn equalizer_info(&self) -> EqualizerInfo {
+        unsafe {
+            let bands = ffi::libvlc_audio_equalizer_get_band_count();
+            let band_hz = (0..bands).map(|i| ffi::libvlc_audio_equalizer_get_band_frequency(i)).collect();
+            let presets = (0..ffi::libvlc_audio_equalizer_get_preset_count())
+                .filter_map(|p| {
+                    let name = ffi::libvlc_audio_equalizer_get_preset_name(p);
+                    let eq = ffi::libvlc_audio_equalizer_new_from_preset(p);
+                    if name.is_null() || eq.is_null() {
+                        return None;
+                    }
+                    let values = Equalizer {
+                        preamp: ffi::libvlc_audio_equalizer_get_preamp(eq),
+                        bands: (0..bands).map(|b| ffi::libvlc_audio_equalizer_get_amp_at_index(eq, b)).collect(),
+                    };
+                    ffi::libvlc_audio_equalizer_release(eq);
+                    Some((CStr::from_ptr(name).to_string_lossy().into_owned(), values))
+                })
+                .collect();
+            EqualizerInfo { band_hz, presets }
+        }
+    }
+
+    fn set_equalizer(&mut self, eq: Option<&Equalizer>) {
+        unsafe {
+            let Some(values) = eq else {
+                ffi::libvlc_media_player_set_equalizer(self.player, std::ptr::null_mut());
+                return;
+            };
+            let e = ffi::libvlc_audio_equalizer_new();
+            if e.is_null() {
+                return;
+            }
+            ffi::libvlc_audio_equalizer_set_preamp(e, values.preamp.clamp(-20.0, 20.0));
+            for (i, v) in values.bands.iter().enumerate() {
+                ffi::libvlc_audio_equalizer_set_amp_at_index(e, v.clamp(-20.0, 20.0), i as c_uint);
+            }
+            // libVLC copies the settings, so the equalizer can be freed now.
+            ffi::libvlc_media_player_set_equalizer(self.player, e);
+            ffi::libvlc_audio_equalizer_release(e);
+        }
+    }
+
+    fn audio_devices(&mut self) -> Vec<AudioDevice> {
+        let mut out = vec![AudioDevice { id: String::new(), name: "System default".into() }];
+        unsafe {
+            let list = ffi::libvlc_audio_output_device_enum(self.player);
+            let mut node = list;
+            while !node.is_null() {
+                let d = &*node;
+                if !d.psz_device.is_null() {
+                    let id = CStr::from_ptr(d.psz_device).to_string_lossy().into_owned();
+                    let name = if d.psz_description.is_null() {
+                        id.clone()
+                    } else {
+                        CStr::from_ptr(d.psz_description).to_string_lossy().into_owned()
+                    };
+                    if !id.is_empty() && !out.iter().any(|o| o.id == id) {
+                        out.push(AudioDevice { id, name });
+                    }
+                }
+                node = d.p_next;
+            }
+            if !list.is_null() {
+                ffi::libvlc_audio_output_device_list_release(list);
+            }
+        }
+        out
+    }
+
+    fn set_audio_device(&mut self, id: &str) {
+        // An empty id asks for the default device.
+        if let Ok(c) = CString::new(id) {
+            unsafe { ffi::libvlc_audio_output_device_set(self.player, std::ptr::null(), c.as_ptr()) };
+        }
     }
 
     fn version(&self) -> String {

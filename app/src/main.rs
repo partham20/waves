@@ -2,6 +2,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod media_keys;
 mod models;
 mod queue;
 
@@ -14,10 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
-use waves_library::{cover_tint, find_video, format_duration, Album, Library, Paths, Sort, Track, TrackFilter};
+use waves_library::{cover_tint, find_video, format_duration, Album, Library, Paths, Playlist, Sort, Track, TrackFilter};
 use waves_online::{is_web_link, Stream};
 use waves_lyrics::LyricsSync;
-use waves_player::{MediaEngine, PlaybackState, VideoFrame, VlcEngine};
+use waves_player::{AudioDevice, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, VideoFrame, VlcEngine};
 
 use models::{album_row, artist_row, ImageCache, SongModel};
 use queue::{Queue, Repeat};
@@ -53,6 +54,20 @@ struct App {
     watch_from: u64,
     albums: Vec<waves_library::Album>,
     artists: Vec<waves_library::Artist>,
+    playlists: Vec<Playlist>,
+    /// The playlist shown on the playlist page.
+    open_playlist: Option<i64>,
+    /// A song waiting to go into a playlist that's being created.
+    pending_add: Option<PathBuf>,
+    eq_info: EqualizerInfo,
+    eq: Equalizer,
+    eq_on: bool,
+    eq_preset: i32,
+    devices: Vec<AudioDevice>,
+    device: String,
+    /// Settings changed at this time, to be saved once things settle.
+    settings_dirty: Option<Instant>,
+    media: Option<media_keys::MediaKeys>,
     search: String,
     queue: Queue,
     lyrics: LyricsSync,
@@ -124,6 +139,7 @@ impl App {
         let folders: Vec<SharedString> =
             self.lib.folders().unwrap_or_default().iter().map(|f| f.to_string_lossy().into_owned().into()).collect();
         ui.set_folders(ModelRc::new(VecModel::from(folders)));
+        self.reload_playlists(ui);
         self.songs.set_playing(self.queue.current().map(|t| t.path.as_path()));
     }
 
@@ -137,6 +153,87 @@ impl App {
         ui.set_detail_tint(self.tint(cover.as_deref()));
         self.detail.set_tracks(tracks);
         self.detail.set_playing(self.queue.current().map(|t| t.path.as_path()));
+    }
+
+    fn reload_playlists(&mut self, ui: &AppWindow) {
+        self.playlists = self.lib.playlists().unwrap_or_default();
+        let names: Vec<SharedString> = self.playlists.iter().map(|p| p.name.clone().into()).collect();
+        ui.set_playlist_names(ModelRc::new(VecModel::from(names)));
+        let current = self.open_playlist.and_then(|id| self.playlists.iter().position(|p| p.id == id));
+        ui.set_current_playlist(current.map(|i| i as i32).unwrap_or(-1));
+    }
+
+    fn show_playlist(&mut self, ui: &AppWindow, id: i64) {
+        self.open_playlist = Some(id);
+        self.reload_playlists(ui);
+        let Some(pl) = self.playlists.iter().find(|p| p.id == id).cloned() else { return };
+        let tracks = self.lib.playlist_tracks(id).unwrap_or_default();
+        let subtitle = format!(
+            "{} {} · {}",
+            tracks.len(),
+            if tracks.len() == 1 { "song" } else { "songs" },
+            format_duration(tracks.iter().map(|t| t.duration_ms).sum())
+        );
+        self.show_detail(ui, "PLAYLIST", pl.name.clone(), subtitle, tracks, pl.cover.clone());
+        ui.set_page("playlist".into());
+    }
+
+    /// Re-reads the open playlist after a change, if it's on screen.
+    fn refresh_open_playlist(&mut self, ui: &AppWindow) {
+        self.reload_playlists(ui);
+        if ui.get_page() == "playlist" {
+            if let Some(id) = self.open_playlist {
+                self.show_playlist(ui, id);
+            }
+        }
+    }
+
+    fn add_to_playlist(&mut self, ui: &AppWindow, id: i64, paths: &[PathBuf]) {
+        match self.lib.add_to_playlist(id, paths) {
+            Ok(()) => {
+                let name = self.playlists.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                self.refresh_open_playlist(ui);
+                let what = if paths.len() == 1 { "Added".to_string() } else { format!("Added {} songs", paths.len()) };
+                self.toast(ui, format!("{what} to {name}"));
+            }
+            Err(e) => library_error(ui, e),
+        }
+    }
+
+    /// The name dialog was confirmed.
+    fn name_entered(&mut self, ui: &AppWindow, name: &str) {
+        let kind = ui.get_name_dialog();
+        ui.set_name_dialog(SharedString::new());
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        match kind.as_str() {
+            "rename" => {
+                if let Some(id) = self.open_playlist {
+                    let _ = self.lib.rename_playlist(id, name);
+                    self.show_playlist(ui, id);
+                }
+            }
+            "new" | "save-queue" => match self.lib.create_playlist(name) {
+                Ok(id) => {
+                    self.reload_playlists(ui);
+                    let paths: Vec<PathBuf> = if kind == "save-queue" {
+                        self.queue.current().into_iter().cloned().chain(self.queue.upcoming()).map(|t| t.path).collect()
+                    } else {
+                        self.pending_add.take().into_iter().collect()
+                    };
+                    if paths.is_empty() {
+                        self.show_playlist(ui, id);
+                    } else {
+                        self.add_to_playlist(ui, id, &paths);
+                    }
+                }
+                Err(e) => library_error(ui, e),
+            },
+            _ => {}
+        }
+        self.pending_add = None;
     }
 
     fn tint(&mut self, cover: Option<&Path>) -> slint::Color {
@@ -212,6 +309,27 @@ impl App {
                 }
             }
             "folder" => show_in_folder(&track.path),
+            "new-pl" => {
+                self.pending_add = Some(track.path.clone());
+                ui.set_name_dialog_initial(SharedString::new());
+                ui.set_name_dialog("new".into());
+            }
+            a if a.starts_with("pl:") => {
+                let n: usize = a[3..].parse().unwrap_or(usize::MAX);
+                if let Some(id) = self.playlists.get(n).map(|p| p.id) {
+                    self.add_to_playlist(ui, id, std::slice::from_ref(&track.path));
+                }
+            }
+            "pl-remove" | "pl-up" | "pl-down" if list == "detail" => {
+                let Some(id) = self.open_playlist else { return };
+                let _ = match action {
+                    "pl-remove" => self.lib.remove_from_playlist(id, i),
+                    "pl-up" if i > 0 => self.lib.move_in_playlist(id, i, i - 1),
+                    "pl-down" => self.lib.move_in_playlist(id, i, i + 1),
+                    _ => Ok(()),
+                };
+                self.refresh_open_playlist(ui);
+            }
             _ => {}
         }
     }
@@ -379,6 +497,9 @@ impl App {
         match opened {
             Ok(()) => {
                 self.engine.play();
+                if !self.device.is_empty() {
+                    self.engine.set_audio_device(&self.device);
+                }
                 ui.set_status_message(SharedString::new());
             }
             Err(e) => {
@@ -394,6 +515,9 @@ impl App {
         ui.set_track_has_cover(cover.is_some());
         ui.set_track_cover(cover.unwrap_or_default());
         ui.set_tint(self.tint(track.cover.as_deref()));
+        if let Some(m) = &mut self.media {
+            m.set_track(&track.display_title(), &track.display_artist(), &track.album, track.cover.as_deref(), track.duration_ms);
+        }
 
         self.lyrics = LyricsSync::load_sidecar(&track.path).unwrap_or_default();
         let rows: Vec<LyricRow> = self.lyrics.lyrics.lines.iter().map(|l| LyricRow { text: l.text.clone().into() }).collect();
@@ -419,6 +543,105 @@ impl App {
             .map(|p| self.lib.track_by_path(p).ok().flatten().unwrap_or_else(|| waves_library::read_track(p)))
             .collect();
         self.play_list(ui, tracks, 0);
+    }
+
+    fn mark_settings(&mut self) {
+        self.settings_dirty = Some(Instant::now());
+    }
+
+    fn save_settings(&mut self, ui: &AppWindow) {
+        self.settings_dirty = None;
+        let repeat = match self.queue.repeat {
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
+        };
+        let bands: Vec<String> = self.eq.bands.iter().map(|b| format!("{b:.1}")).collect();
+        let eq = format!("{}|{:.1}|{}|{}", self.eq_on as u8, self.eq.preamp, bands.join(","), self.eq_preset);
+        let pairs = [
+            ("volume", format!("{:.0}", ui.get_volume())),
+            ("shuffle", (self.queue.shuffle() as u8).to_string()),
+            ("repeat", repeat.to_string()),
+            ("equalizer", eq),
+            ("audio_device", self.device.clone()),
+        ];
+        let _ = self.lib.transaction(|lib| {
+            for (k, v) in &pairs {
+                lib.set_setting(k, v)?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Restores volume, shuffle, repeat, equalizer and output from last time.
+    fn load_settings(&mut self, ui: &AppWindow) {
+        let saved: HashMap<&str, String> = ["volume", "shuffle", "repeat", "equalizer", "audio_device"]
+            .into_iter()
+            .filter_map(|k| self.lib.setting(k).ok().flatten().map(|v| (k, v)))
+            .collect();
+        let get = |k: &str| saved.get(k).cloned();
+        let volume = get("volume").and_then(|v| v.parse::<f32>().ok()).unwrap_or(80.0).clamp(0.0, 100.0);
+        ui.set_volume(volume);
+        self.engine.set_volume(volume.round() as u32);
+        self.queue.set_shuffle(get("shuffle").as_deref() == Some("1"));
+        self.queue.repeat = match get("repeat").as_deref() {
+            Some("all") => Repeat::All,
+            Some("one") => Repeat::One,
+            _ => Repeat::Off,
+        };
+        self.sync_ui_flags(ui);
+
+        self.eq_info = self.engine.equalizer_info();
+        let n = self.eq_info.band_hz.len();
+        self.eq = Equalizer { preamp: 0.0, bands: vec![0.0; n] };
+        if let Some(saved) = get("equalizer") {
+            let parts: Vec<&str> = saved.split('|').collect();
+            if parts.len() == 4 {
+                self.eq_on = parts[0] == "1";
+                self.eq.preamp = parts[1].parse().unwrap_or(0.0);
+                let bands: Vec<f32> = parts[2].split(',').filter_map(|b| b.parse().ok()).collect();
+                if bands.len() == n {
+                    self.eq.bands = bands;
+                }
+                self.eq_preset = parts[3].parse().unwrap_or(-1);
+            }
+        }
+        // "Custom" first: what the sliders show after you move one.
+        let names: Vec<SharedString> =
+            std::iter::once("Custom".into()).chain(self.eq_info.presets.iter().map(|(name, _)| name.clone().into())).collect();
+        let labels: Vec<SharedString> = self
+            .eq_info
+            .band_hz
+            .iter()
+            .map(|&hz| if hz >= 1000.0 { format!("{}K", (hz / 1000.0).round()) } else { format!("{}", hz.round()) }.into())
+            .collect();
+        ui.set_eq_presets(ModelRc::new(VecModel::from(names)));
+        ui.set_eq_band_labels(ModelRc::new(VecModel::from(labels)));
+        ui.set_eq_enabled(self.eq_on);
+        ui.set_eq_preset_index(self.eq_preset + 1);
+        self.show_eq(ui);
+        self.apply_eq();
+
+        self.device = get("audio_device").unwrap_or_default();
+        self.refresh_devices(ui);
+    }
+
+    fn show_eq(&self, ui: &AppWindow) {
+        ui.set_eq_preamp(self.eq.preamp);
+        ui.set_eq_values(ModelRc::new(VecModel::from(self.eq.bands.clone())));
+    }
+
+    fn apply_eq(&mut self) {
+        let eq = self.eq_on.then(|| self.eq.clone());
+        self.engine.set_equalizer(eq.as_ref());
+    }
+
+    fn refresh_devices(&mut self, ui: &AppWindow) {
+        self.devices = self.engine.audio_devices();
+        let names: Vec<SharedString> = self.devices.iter().map(|d| d.name.clone().into()).collect();
+        ui.set_audio_devices(ModelRc::new(VecModel::from(names)));
+        let index = self.devices.iter().position(|d| d.id == self.device).unwrap_or(0);
+        ui.set_audio_device_index(index as i32);
     }
 
     fn sync_ui_flags(&self, ui: &AppWindow) {
@@ -511,6 +734,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         watch_from: 0,
         albums: Vec::new(),
         artists: Vec::new(),
+        playlists: Vec::new(),
+        open_playlist: None,
+        pending_add: None,
+        eq_info: EqualizerInfo::default(),
+        eq: Equalizer { preamp: 0.0, bands: Vec::new() },
+        eq_on: false,
+        eq_preset: -1,
+        devices: Vec::new(),
+        device: String::new(),
+        settings_dirty: None,
+        media: None,
         search: String::new(),
         queue: Queue::default(),
         lyrics: LyricsSync::default(),
@@ -563,8 +797,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         move |page| {
             if let Some(ui) = weak.upgrade() {
-                // Leaving the video view stops showing it, but keeps playing.
-                let _ = &app;
+                if page == "settings" {
+                    app.borrow_mut().refresh_devices(&ui);
+                }
                 ui.set_page(page);
             }
         }
@@ -679,6 +914,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_controls_shown(true);
         }
     }));
+    ui.on_open_playlist({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i| {
+            if let Some(ui) = weak.upgrade() {
+                let mut a = app.borrow_mut();
+                if let Some(id) = a.playlists.get(i as usize).map(|p| p.id) {
+                    a.show_playlist(&ui, id);
+                }
+            }
+        }
+    });
+    ui.on_name_entered({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |name| {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow_mut().name_entered(&ui, &name);
+            }
+        }
+    });
+    ui.on_delete_playlist(with_app!(ui, a, {
+        if let Some(id) = a.open_playlist.take() {
+            let _ = a.lib.delete_playlist(id);
+            a.reload_playlists(&ui);
+            ui.set_page("songs".into());
+        }
+    }));
     ui.on_watch_video(with_app!(ui, a, { a.watch_video(&ui); }));
     ui.on_back_to_song(with_app!(ui, a, { a.back_to_song(&ui); }));
     ui.on_stream_ready_internal(with_app!(ui, a, { a.stream_ready(&ui); }));
@@ -711,6 +974,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }
     });
+    ui.on_media_key({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |key| {
+            let Some(ui) = weak.upgrade() else { return };
+            let playing = ui.get_playing();
+            match key.as_str() {
+                "play" if !playing => ui.invoke_toggle_play(),
+                "pause" if playing => ui.invoke_toggle_play(),
+                "toggle" => ui.invoke_toggle_play(),
+                "next" => ui.invoke_next(),
+                "previous" => ui.invoke_previous(),
+                k => {
+                    if let Some(ms) = k.strip_prefix("seek-by:").and_then(|v| v.parse::<i32>().ok()) {
+                        ui.invoke_seek_by(ms);
+                    } else if let Some(ms) = k.strip_prefix("seek-to:").and_then(|v| v.parse::<u64>().ok()) {
+                        app.borrow_mut().engine.seek(ms);
+                    }
+                }
+            }
+        }
+    });
     ui.on_seek_by({
         let app = app.clone();
         move |delta| {
@@ -726,7 +1011,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 let v = (ui.get_volume() + delta as f32).clamp(0.0, 100.0);
                 ui.set_volume(v);
-                app.borrow_mut().engine.set_volume(v.round() as u32);
+                let mut a = app.borrow_mut();
+                a.engine.set_volume(v.round() as u32);
+                a.mark_settings();
             }
         }
     });
@@ -825,14 +1112,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         a.queue.set_shuffle(on);
         a.refresh_queue();
         a.sync_ui_flags(&ui);
+        a.mark_settings();
     }));
     ui.on_cycle_repeat(with_app!(ui, a, {
         a.queue.repeat = a.queue.repeat.next();
         a.sync_ui_flags(&ui);
+        a.mark_settings();
     }));
     ui.on_volume_changed({
         let app = app.clone();
-        move |v| app.borrow_mut().engine.set_volume(v.round() as u32)
+        move |v| {
+            let mut a = app.borrow_mut();
+            a.engine.set_volume(v.round() as u32);
+            a.mark_settings();
+        }
+    });
+    ui.on_eq_toggled({
+        let app = app.clone();
+        move |on| {
+            let mut a = app.borrow_mut();
+            a.eq_on = on;
+            a.apply_eq();
+            a.mark_settings();
+        }
+    });
+    ui.on_eq_preset_chosen({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            let preset = i - 1;
+            if let Some((_, values)) = usize::try_from(preset).ok().and_then(|p| a.eq_info.presets.get(p).cloned()) {
+                a.eq = values;
+                a.eq_preset = preset;
+                a.show_eq(&ui);
+                a.apply_eq();
+                a.mark_settings();
+            }
+        }
+    });
+    ui.on_eq_band_changed({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |band, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            if let Some(b) = a.eq.bands.get_mut(band as usize) {
+                *b = value;
+            }
+            // Moving a band makes it a custom setting.
+            a.eq_preset = -1;
+            ui.set_eq_preset_index(0);
+            a.apply_eq();
+            a.mark_settings();
+        }
+    });
+    ui.on_eq_preamp_changed({
+        let app = app.clone();
+        move |value| {
+            let mut a = app.borrow_mut();
+            a.eq.preamp = value;
+            a.apply_eq();
+            a.mark_settings();
+        }
+    });
+    ui.on_audio_device_chosen({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            if let Some(d) = a.devices.get(i as usize).cloned() {
+                a.device = d.id.clone();
+                a.engine.set_audio_device(&d.id);
+                a.mark_settings();
+                a.toast(&ui, format!("Sound goes to {}", d.name));
+            }
+        }
     });
     ui.on_lyric_clicked({
         let app = app.clone();
@@ -854,7 +1211,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    app.borrow_mut().engine.set_volume(80);
+    app.borrow_mut().load_settings(&ui);
     if !files.is_empty() {
         app.borrow_mut().open_files(&ui, &files);
         ui.set_page("now".into());
@@ -894,7 +1251,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_duration_ms(dur as f32);
             ui.set_position_text(format_duration(pos).into());
             ui.set_duration_text(format_duration(dur).into());
-            ui.set_playing(matches!(state, PlaybackState::Playing | PlaybackState::Opening));
+            let playing = matches!(state, PlaybackState::Playing | PlaybackState::Opening);
+            ui.set_playing(playing);
+            if let Some(m) = &mut a.media {
+                m.set_playing(playing, pos);
+            }
+            if a.settings_dirty.is_some_and(|t| t.elapsed() > Duration::from_millis(600)) {
+                a.save_settings(&ui);
+            }
             if a.toast_until.is_some_and(|t| Instant::now() > t) {
                 a.toast_until = None;
                 ui.set_status_message(SharedString::new());
@@ -937,6 +1301,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Media keys need the window on screen first.
+    let media_timer = slint::Timer::default();
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        media_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(300), move || {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow_mut().media = media_keys::MediaKeys::new(&ui);
+            }
+        });
+    }
+
     let _quit_timer = smoke_secs.map(|secs| {
         let t = slint::Timer::default();
         t.start(slint::TimerMode::SingleShot, Duration::from_secs(secs), || {
@@ -946,6 +1322,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     ui.run()?;
+    if app.borrow().settings_dirty.is_some() {
+        app.borrow_mut().save_settings(&ui);
+    }
 
     if smoke_secs.is_some() {
         let a = app.borrow();
