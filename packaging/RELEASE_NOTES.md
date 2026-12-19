@@ -1,0 +1,24 @@
+Waves is a music-first media player for Windows: your library by song, album and artist, a big Now playing view with synced lyrics, and VLC's playback engine underneath, so it plays what VLC plays.
+
+## Download
+
+- **Waves-Setup-0.2.0.exe**: the installer. It installs for your user only (no administrator prompt), adds a Start menu entry, and can add a desktop shortcut and "Open with Waves" for music and video files. Uninstall from Windows Settings.
+- **Waves-0.2.0-windows-x64.zip**: the same app without installing. Extract the zip first, then run `Waves.exe` from the extracted folder.
+
+The installer isn't signed yet, so Windows may warn about an unknown publisher: choose **More info**, then **Run anyway**.
+
+## What's in it
+
+- **Library:** choose your music folders; Waves reads tags and covers and shows Songs, Albums, Artists and Videos, with search.
+- **Lyrics:** synced `.lrc` files next to your songs, word-by-word highlighting for files that time single words, and lyrics from LRCLIB for songs without a file (can be turned off in Settings).
+- **Song videos:** play a video file that sits next to the song, or find the song's video on YouTube (through yt-dlp, included), picking up where the song was, with the lyrics as captions. Open link… plays any YouTube link.
+- **Playing:** queue with Play next and Add to queue, shuffle and repeat, playlists, a 10-band equalizer with presets, output device choice, speed from 0.5× to 2×, audio track and subtitle choice, full-screen video, media keys and the Windows media overlay.
+- **Look:** dark theme, backgrounds tinted from the album cover.
+
+Keyboard: Space play/pause, F full screen, Esc leave full screen, Left/Right skip 5 s, Up/Down volume, N next, P previous.
+
+## Credits
+
+Waves is free software under the GNU GPL, version 3 or later. It plays media with libVLC from the VideoLAN project, draws its window with Slint, finds web video with yt-dlp, and gets online lyrics from LRCLIB. See `THIRD_PARTY_NOTICES.md` in the download. Waves is not affiliated with VideoLAN.
+
+The earlier C++/Qt version of Waves is kept on the `cpp-legacy` branch.

@@ -1,8 +1,10 @@
-# Waves (Rust)
+# Waves
 
 A music-first media player: your library by song, album and artist, a big now-playing view with synced lyrics from `.lrc` files, and VLC's playback engine underneath, so it plays what VLC plays.
 
-This `rust` branch is the Rust rewrite. The C++/Qt version on `main` stays the working player until this branch catches up.
+Waves is written in Rust. The earlier C++/Qt version is kept on the [`cpp-legacy`](https://github.com/partham20/waves/tree/cpp-legacy) branch.
+
+**Download:** the installer and a zip are on the [Releases page](https://github.com/partham20/waves/releases).
 
 ## Stack
 
