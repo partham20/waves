@@ -25,7 +25,7 @@ sudo apt install qt6-base-dev qt6-declarative-dev qt6-svg-dev libvlc-dev vlc-plu
 cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
 ```
 
-Windows: see `.github/workflows/build.yml`. It uses MSVC, Qt from the install-qt action, TagLib from vcpkg and VideoLAN's official libVLC SDK (`-DLIBVLC_SDK_DIR=<vlc>/sdk`).
+Windows: run `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` from the repo. It needs Visual Studio 2022 (or Build Tools) with C++, Git and Python, downloads Qt 6.8, TagLib and libVLC into `.deps\`, and leaves a ready-to-run `dist\Waves\Waves.exe`. CI does the same in `.github/workflows/build.yml`: MSVC, Qt from the install-qt action, TagLib from vcpkg and VideoLAN's official libVLC SDK (`-DLIBVLC_SDK_DIR=<vlc>/sdk`).
 
 ## Licence
 
