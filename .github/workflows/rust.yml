@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, rust]
     tags: ['v*']
+  release:
+    types: [published]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -177,8 +179,9 @@ jobs:
           path: installer/*.exe
           if-no-files-found: error
 
-      # A version tag (v1.2.3) publishes a release with the installer and a zip.
-      - name: Publish the release
+      # Publishing a release on GitHub (or pushing a v* tag) attaches the
+      # installer and a zip to it, and sets the release notes.
+      - name: Attach the downloads to the release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
@@ -190,5 +193,11 @@ jobs:
           $zip = "Waves-$ver-windows-x64.zip"
           Compress-Archive -Path dist\Waves -DestinationPath $zip
           $setup = (Get-ChildItem installer\*.exe)[0].FullName
-          gh release create $tag $setup $zip --title "Waves $ver" --notes-file packaging/RELEASE_NOTES.md
-          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $setup $zip --title "Waves $ver" --notes-file packaging/RELEASE_NOTES.md
+          } else {
+            gh release upload $tag $setup $zip --clobber
+            gh release edit $tag --title "Waves $ver" --notes-file packaging/RELEASE_NOTES.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Attaching the downloads failed" }
