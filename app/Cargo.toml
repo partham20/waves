@@ -15,6 +15,7 @@ waves-player.workspace = true
 waves-lyrics.workspace = true
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software"] }
 rfd = "0.15"
+waves-library.workspace = true
 
 [build-dependencies]
 slint-build = "1.19"

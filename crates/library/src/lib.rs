@@ -1,2 +1,29 @@
-//! Music library: folder scanning, tags and cover art, SQLite storage.
-//! Filled in during the library milestone.
+//! Waves' music library: folders to watch, tags and cover art (lofty), and
+//! the SQLite database the UI reads from.
+
+mod db;
+mod model;
+mod scan;
+
+pub use db::{Library, LibraryError, Sort, TrackFilter};
+pub use model::{format_duration, Album, Artist, Track};
+pub use scan::{read_cover, read_track, scan, ScanReport, AUDIO_EXTENSIONS};
+
+/// Where Waves keeps its database and caches.
+pub struct Paths {
+    pub database: std::path::PathBuf,
+    pub covers: std::path::PathBuf,
+}
+
+impl Paths {
+    pub fn default_for_user() -> Self {
+        let dirs = directories::ProjectDirs::from("", "", "Waves");
+        let (data, cache) = match &dirs {
+            Some(d) => (d.data_dir().to_path_buf(), d.cache_dir().to_path_buf()),
+            None => (std::env::temp_dir().join("Waves"), std::env::temp_dir().join("Waves")),
+        };
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::create_dir_all(cache.join("covers"));
+        Paths { database: data.join("library.sqlite"), covers: cache.join("covers") }
+    }
+}

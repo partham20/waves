@@ -1,3 +1,5 @@
+import { ListView, LineEdit, Button } from "std-widgets.slint";
+
 // Waves' colours, shared by every component.
 export global Theme {
     out property <color> background: #0B0E14;
@@ -17,10 +19,37 @@ export struct LyricRow {
     text: string,
 }
 
+export struct SongRow {
+    title: string,
+    artist: string,
+    album: string,
+    duration: string,
+    track-no: int,
+    cover: image,
+    has-cover: bool,
+    playing: bool,
+}
+
+export struct AlbumRow {
+    name: string,
+    artist: string,
+    year: int,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct ArtistRow {
+    name: string,
+    songs: int,
+    cover: image,
+    has-cover: bool,
+}
+
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <length> icon-size: 20px;
     in property <bool> filled: false;
+    in property <bool> active: false;
     callback clicked();
     width: self.icon-size + 18px;
     height: self.width;
@@ -31,7 +60,14 @@ component IconButton inherits Rectangle {
         source: root.icon;
         width: root.icon-size;
         height: root.icon-size;
-        colorize: root.filled ? Theme.background : Theme.text-primary;
+        colorize: root.filled ? Theme.background : (root.active ? Theme.accent : Theme.text-primary);
+    }
+    if root.active && !root.filled: Rectangle {
+        y: parent.height - 6px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -86,17 +122,142 @@ component SeekBar inherits Rectangle {
     }
 }
 
+// Album art, or a gradient with a note when there is none.
+component Cover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <bool> round: false;
+    border-radius: root.round ? self.width / 2 : 6px;
+    clip: true;
+    background: @linear-gradient(160deg, #1E293B 0%, #0F172A 100%);
+    if !root.has-image: Image {
+        source: @image-url("icons/songs.svg");
+        width: parent.width * 0.4;
+        height: parent.height * 0.4;
+        colorize: Theme.text-muted;
+    }
+    if root.has-image: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: cover;
+    }
+}
+
+component SidebarItem inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> current;
+    callback clicked();
+    height: 40px;
+    border-radius: 8px;
+    background: root.current ? Theme.surface-active : (touch.has-hover ? Theme.surface : transparent);
+    if root.current: Rectangle {
+        x: 0;
+        width: 3px;
+        height: 18px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        spacing: 14px;
+        Image { source: root.icon; width: 20px; colorize: root.current ? Theme.text-primary : Theme.text-secondary; }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.current ? Theme.text-primary : Theme.text-secondary;
+            font-weight: root.current ? 600 : 400;
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component SongItem inherits Rectangle {
+    in property <SongRow> song;
+    in property <int> index;
+    in property <bool> show-cover: true;
+    in property <bool> show-album: true;
+    in property <bool> use-track-no: false;
+    callback play();
+    height: root.show-cover ? 58px : 48px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.surface-hover : transparent;
+    touch := TouchArea {
+        double-clicked => { root.play(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 16px;
+        spacing: 14px;
+        Rectangle {
+            width: 28px;
+            if !touch.has-hover && !root.song.playing: Text {
+                text: root.use-track-no && root.song.track-no > 0 ? root.song.track-no : root.index + 1;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+            if touch.has-hover || root.song.playing: IconButton {
+                icon: @image-url("icons/play.svg");
+                icon-size: 14px;
+                active: root.song.playing;
+                clicked => { root.play(); }
+            }
+        }
+        if root.show-cover: VerticalLayout {
+            alignment: center;
+            Cover { width: 42px; height: 42px; source: root.song.cover; has-image: root.song.has-cover; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 4;
+            Text { text: root.song.title; color: root.song.playing ? Theme.accent : Theme.text-primary; overflow: elide; }
+            Text { text: root.song.artist; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+        }
+        if root.show-album: Text {
+            horizontal-stretch: 3;
+            text: root.song.album;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 52px;
+            text: root.song.duration;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+}
+
+component RoundAction inherits Rectangle {
+    in property <image> icon;
+    in property <bool> filled: true;
+    callback clicked();
+    width: root.filled ? 52px : 44px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.filled ? (touch.has-hover ? #FFFFFF : #E8EEF2) : (touch.has-hover ? Theme.surface-hover : transparent);
+    Image { source: root.icon; width: 22px; colorize: root.filled ? Theme.background : Theme.text-primary; }
+    touch := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
 // Synced lyrics: the current line sits a third of the way down and the
 // view glides to it; sung lines fade. Click a line to jump there.
 component LyricsView inherits Rectangle {
     in property <[LyricRow]> lines;
     in property <int> current: -1;
     in property <string> plain;
+    in property <bool> has-track;
     callback line-clicked(int);
     property <length> row-height: 52px;
     clip: true;
 
-    flick := Flickable {
+    if root.lines.length > 0: Flickable {
         viewport-height: (root.lines.length + 4) * root.row-height + root.height;
         viewport-y: -max(0px, (root.current + 0.5) * root.row-height - root.height / 3);
         animate viewport-y { duration: 450ms; easing: ease-in-out; }
@@ -110,7 +271,6 @@ component LyricsView inherits Rectangle {
                     text: line.text == "" ? "♪" : line.text;
                     font-size: 26px;
                     font-weight: 700;
-                    wrap: no-wrap;
                     overflow: elide;
                     color: i == root.current ? Theme.text-primary : (i < root.current ? Theme.text-muted : Theme.text-secondary);
                     animate color { duration: 250ms; }
@@ -133,42 +293,106 @@ component LyricsView inherits Rectangle {
             color: Theme.text-primary;
         }
     }
+
+    if root.lines.length == 0 && root.plain == "": VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        Text {
+            text: root.has-track ? "No lyrics for this song" : "Nothing playing";
+            font-size: 22px;
+            font-weight: 700;
+            color: Theme.text-primary;
+            horizontal-alignment: center;
+        }
+        if root.has-track: Text {
+            text: "Put an .lrc file with the same name next to the song, and Waves shows it in time with the music.";
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component PageTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 2px;
+    Text { text: root.title; font-size: 30px; font-weight: 800; color: Theme.text-primary; }
+    if root.subtitle != "": Text { text: root.subtitle; font-size: 12px; color: Theme.text-secondary; }
 }
 
 export component AppWindow inherits Window {
-    title: root.track-title == "" ? "Waves" : root.track-title + " — Waves";
+    title: root.track-title == "" ? "Waves" : root.track-title + " · " + root.track-artist + " — Waves";
     icon: @image-url("icons/waves.svg");
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 900px;
-    min-height: 560px;
+    min-width: 960px;
+    min-height: 600px;
     background: Theme.background;
     default-font-size: 14px;
 
+    // Navigation: "songs", "albums", "artists", "album", "artist", "now", "settings"
+    in-out property <string> page: "songs";
+
+    // Library
+    in property <[SongRow]> songs;
+    in property <string> songs-summary;
+    in property <[AlbumRow]> albums;
+    in property <[ArtistRow]> artists;
+    in property <[SongRow]> detail-songs;
+    in property <string> detail-title;
+    in property <string> detail-subtitle;
+    in property <string> detail-kind;
+    in property <image> detail-cover;
+    in property <bool> detail-has-cover;
+    in property <[string]> folders;
+    in property <string> scan-status;
+    in property <bool> library-empty;
+
+    // Playback
     in property <image> video-frame;
     in property <bool> has-video;
     in property <bool> playing;
     in property <bool> has-track;
     in property <string> track-title;
-    in property <string> track-subtitle;
+    in property <string> track-artist;
+    in property <string> track-album;
+    in property <image> track-cover;
+    in property <bool> track-has-cover;
     in property <float> position-ms;
     in property <float> duration-ms;
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
     in-out property <float> volume: 80;
+    in property <bool> shuffle;
+    in property <int> repeat-mode; // 0 off, 1 all, 2 one
     in property <[LyricRow]> lyrics;
     in property <int> current-line: -1;
     in property <string> plain-lyrics;
     in property <string> engine-version;
     in property <string> status-message;
 
+    callback navigate(string);
+    callback search-changed(string);
+    callback play-songs(int);
+    callback shuffle-songs();
+    callback play-detail(int);
+    callback shuffle-detail();
+    callback open-album(int);
+    callback open-artist(int);
+    callback add-folder();
+    callback remove-folder(int);
+    callback rescan();
     callback toggle-play();
+    callback next();
+    callback previous();
     callback seek(float);
+    callback toggle-shuffle();
+    callback cycle-repeat();
     callback open-file();
     callback volume-changed(float);
     callback lyric-clicked(int);
-
-    property <bool> controls-visible: true;
+    callback rescan-finished-internal();
 
     HorizontalLayout {
         // Sidebar
@@ -176,93 +400,269 @@ export component AppWindow inherits Window {
             width: 232px;
             background: Theme.sidebar;
             VerticalLayout {
-                padding: 20px;
-                spacing: 18px;
-                alignment: start;
+                padding: 12px;
+                spacing: 4px;
                 HorizontalLayout {
+                    padding: 8px;
+                    padding-bottom: 18px;
                     spacing: 10px;
                     alignment: start;
                     Image { source: @image-url("icons/waves.svg"); width: 32px; height: 32px; }
                     Text { text: "Waves"; font-size: 22px; font-weight: 800; color: Theme.text-primary; vertical-alignment: center; }
                 }
-                Rectangle {
-                    height: 40px;
-                    border-radius: 8px;
-                    background: open-touch.has-hover ? Theme.surface : transparent;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        spacing: 12px;
-                        Image { source: @image-url("icons/open.svg"); width: 20px; colorize: Theme.text-primary; }
-                        Text { text: "Open file…"; color: Theme.text-secondary; vertical-alignment: center; }
-                    }
-                    open-touch := TouchArea { clicked => { root.open-file(); } mouse-cursor: pointer; }
-                }
-                Text {
-                    text: "Rust preview\nlibVLC " + root.engine-version;
-                    color: Theme.text-muted;
-                    font-size: 11px;
+                SidebarItem { text: "Songs"; icon: @image-url("icons/songs.svg"); current: root.page == "songs"; clicked => { root.navigate("songs"); } }
+                SidebarItem { text: "Albums"; icon: @image-url("icons/album.svg"); current: root.page == "albums" || root.page == "album"; clicked => { root.navigate("albums"); } }
+                SidebarItem { text: "Artists"; icon: @image-url("icons/artist.svg"); current: root.page == "artists" || root.page == "artist"; clicked => { root.navigate("artists"); } }
+                SidebarItem { text: "Now playing"; icon: @image-url("icons/lyrics.svg"); current: root.page == "now"; clicked => { root.navigate("now"); } }
+                Rectangle { vertical-stretch: 1; }
+                if root.scan-status != "": Text {
+                    text: root.scan-status;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
                     wrap: word-wrap;
                 }
+                SidebarItem { text: "Open file…"; icon: @image-url("icons/open.svg"); current: false; clicked => { root.open-file(); } }
+                SidebarItem { text: "Settings"; icon: @image-url("icons/settings.svg"); current: root.page == "settings"; clicked => { root.navigate("settings"); } }
             }
         }
 
         VerticalLayout {
-            // Main area: video, or the now-playing view with lyrics
+            // Content
             Rectangle {
+                vertical-stretch: 1;
                 background: root.has-video ? black : Theme.background;
                 clip: true;
 
+                // Video takes over the content area while it plays
                 if root.has-video: Image {
                     width: parent.width;
                     height: parent.height;
                     source: root.video-frame;
                     image-fit: contain;
                 }
-
-                // Title drawn over the video: Slint composes UI on top of video frames.
                 if root.has-video: Rectangle {
                     y: 0;
                     height: 72px;
                     background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%);
-                    Text {
-                        x: 20px;
-                        text: root.track-title;
-                        color: white;
-                        font-size: 18px;
-                        font-weight: 600;
-                    }
+                    Text { x: 20px; text: root.track-title; color: white; font-size: 18px; font-weight: 600; }
                 }
 
-                if !root.has-video && root.has-track: HorizontalLayout {
-                    padding: 48px;
-                    spacing: 56px;
-                    VerticalLayout {
-                        width: min(380px, parent.width * 0.38);
-                        alignment: center;
-                        spacing: 14px;
-                        Rectangle {
-                            height: self.width;
-                            border-radius: 14px;
-                            background: @linear-gradient(160deg, #1E293B 0%, #0F172A 100%);
-                            Image { source: @image-url("icons/lyrics.svg"); width: 30%; colorize: Theme.text-muted; }
-                        }
-                        Text { text: root.track-title; font-size: 26px; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
-                        Text { text: root.track-subtitle; font-size: 15px; color: Theme.text-secondary; }
-                    }
-                    LyricsView {
-                        lines: root.lyrics;
-                        current: root.current-line;
-                        plain: root.plain-lyrics;
-                        line-clicked(i) => { root.lyric-clicked(i); }
-                    }
-                }
-
-                if !root.has-track: VerticalLayout {
+                if !root.has-video && root.library-empty && root.page != "settings" && root.page != "now": VerticalLayout {
                     alignment: center;
-                    spacing: 12px;
+                    spacing: 14px;
                     Image { source: @image-url("icons/waves.svg"); height: 96px; }
                     Text { text: "Welcome to Waves"; font-size: 30px; font-weight: 800; color: Theme.text-primary; horizontal-alignment: center; }
-                    Text { text: "Open a song or a video to start. Lyrics show up from an .lrc file next to the song."; color: Theme.text-secondary; horizontal-alignment: center; }
+                    Text { text: "Choose the folder with your music. Waves reads the tags and covers,\nand shows synced lyrics from .lrc files next to your songs."; color: Theme.text-secondary; horizontal-alignment: center; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Button { text: "Choose music folder"; primary: true; clicked => { root.add-folder(); } }
+                    }
+                }
+
+                // Songs
+                if !root.has-video && !root.library-empty && root.page == "songs": VerticalLayout {
+                    padding: 28px;
+                    padding-bottom: 0;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        PageTitle { title: "Songs"; subtitle: root.songs-summary; }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout {
+                            alignment: center;
+                            LineEdit {
+                                width: 280px;
+                                placeholder-text: "Search songs, artists, albums";
+                                edited(text) => { root.search-changed(text); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        RoundAction { icon: @image-url("icons/play.svg"); clicked => { root.play-songs(0); } }
+                        RoundAction { icon: @image-url("icons/shuffle.svg"); filled: false; clicked => { root.shuffle-songs(); } }
+                    }
+                    ListView {
+                        for song[i] in root.songs: SongItem {
+                            song: song;
+                            index: i;
+                            play => { root.play-songs(i); }
+                        }
+                    }
+                }
+
+                // Albums grid
+                if !root.has-video && !root.library-empty && root.page == "albums": VerticalLayout {
+                    padding: 28px;
+                    padding-bottom: 0;
+                    spacing: 16px;
+                    PageTitle { title: "Albums"; subtitle: root.albums.length + " albums"; }
+                    albums-flick := Flickable {
+                        property <int> columns: max(2, floor(self.width / 200px));
+                        property <length> cell: self.width / self.columns;
+                        viewport-height: ceil(root.albums.length / self.columns) * (self.cell + 56px);
+                        for album[i] in root.albums: Rectangle {
+                            x: mod(i, albums-flick.columns) * albums-flick.cell;
+                            y: floor(i / albums-flick.columns) * (albums-flick.cell + 56px);
+                            width: albums-flick.cell;
+                            height: albums-flick.cell + 56px;
+                            border-radius: 14px;
+                            background: card-touch.has-hover ? Theme.surface : transparent;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Cover { height: self.width; source: album.cover; has-image: album.has-cover; }
+                                Text { text: album.name; color: Theme.text-primary; font-weight: 600; overflow: elide; }
+                                Text { text: album.year > 0 ? album.year + " · " + album.artist : album.artist; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+                            }
+                            card-touch := TouchArea { clicked => { root.open-album(i); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+
+                // Artists grid
+                if !root.has-video && !root.library-empty && root.page == "artists": VerticalLayout {
+                    padding: 28px;
+                    padding-bottom: 0;
+                    spacing: 16px;
+                    PageTitle { title: "Artists"; subtitle: root.artists.length + " artists"; }
+                    artists-flick := Flickable {
+                        property <int> columns: max(2, floor(self.width / 180px));
+                        property <length> cell: self.width / self.columns;
+                        viewport-height: ceil(root.artists.length / self.columns) * (self.cell + 48px);
+                        for artist[i] in root.artists: Rectangle {
+                            x: mod(i, artists-flick.columns) * artists-flick.cell;
+                            y: floor(i / artists-flick.columns) * (artists-flick.cell + 48px);
+                            width: artists-flick.cell;
+                            height: artists-flick.cell + 48px;
+                            border-radius: 14px;
+                            background: artist-touch.has-hover ? Theme.surface : transparent;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                Cover { height: self.width; round: true; source: artist.cover; has-image: artist.has-cover; }
+                                Text { text: artist.name; color: Theme.text-primary; font-weight: 600; overflow: elide; horizontal-alignment: center; }
+                                Text { text: artist.songs + (artist.songs == 1 ? " song" : " songs"); color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; }
+                            }
+                            artist-touch := TouchArea { clicked => { root.open-artist(i); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+
+                // Album or artist page
+                if !root.has-video && (root.page == "album" || root.page == "artist"): VerticalLayout {
+                    padding: 28px;
+                    padding-bottom: 0;
+                    spacing: 18px;
+                    HorizontalLayout {
+                        alignment: start;
+                        IconButton {
+                            icon: @image-url("icons/back.svg");
+                            clicked => { root.navigate(root.page == "album" ? "albums" : "artists"); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 28px;
+                        Cover {
+                            width: 200px;
+                            height: 200px;
+                            round: root.page == "artist";
+                            source: root.detail-cover;
+                            has-image: root.detail-has-cover;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Text { text: root.detail-kind; color: Theme.text-secondary; font-size: 11px; letter-spacing: 1.5px; }
+                            Text { text: root.detail-title; color: Theme.text-primary; font-size: 44px; font-weight: 800; overflow: elide; }
+                            Text { text: root.detail-subtitle; color: Theme.text-secondary; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        RoundAction { icon: @image-url("icons/play.svg"); clicked => { root.play-detail(0); } }
+                        RoundAction { icon: @image-url("icons/shuffle.svg"); filled: false; clicked => { root.shuffle-detail(); } }
+                    }
+                    ListView {
+                        for song[i] in root.detail-songs: SongItem {
+                            song: song;
+                            index: i;
+                            show-cover: root.page == "artist";
+                            show-album: root.page == "artist";
+                            use-track-no: root.page == "album";
+                            play => { root.play-detail(i); }
+                        }
+                    }
+                }
+
+                // Now playing with lyrics
+                if !root.has-video && root.page == "now": Rectangle {
+                    if root.track-has-cover: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.track-cover;
+                        image-fit: cover;
+                        opacity: 0.25;
+                    }
+                    Rectangle { background: @linear-gradient(180deg, #0B0E14a0 0%, #0B0E14f0 100%); }
+                    HorizontalLayout {
+                        padding: 48px;
+                        spacing: 56px;
+                        VerticalLayout {
+                            width: min(400px, root.width * 0.3);
+                            alignment: center;
+                            spacing: 14px;
+                            Cover { height: self.width; border-radius: 14px; source: root.track-cover; has-image: root.track-has-cover; }
+                            Text { text: root.track-title; font-size: 26px; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
+                            Text { text: root.track-album == "" ? root.track-artist : root.track-artist + " · " + root.track-album; font-size: 15px; color: Theme.text-secondary; wrap: word-wrap; }
+                        }
+                        LyricsView {
+                            lines: root.lyrics;
+                            current: root.current-line;
+                            plain: root.plain-lyrics;
+                            has-track: root.has-track;
+                            line-clicked(i) => { root.lyric-clicked(i); }
+                        }
+                    }
+                }
+
+                // Settings
+                if !root.has-video && root.page == "settings": VerticalLayout {
+                    padding: 28px;
+                    spacing: 14px;
+                    alignment: start;
+                    PageTitle { title: "Settings"; }
+                    Text { text: "Music folders"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                    for folder[i] in root.folders: Rectangle {
+                        height: 48px;
+                        border-radius: 8px;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 6px;
+                            spacing: 10px;
+                            Image { source: @image-url("icons/folder.svg"); width: 18px; colorize: Theme.text-primary; }
+                            Text { text: folder; color: Theme.text-primary; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            VerticalLayout {
+                                alignment: center;
+                                Button { text: "Remove"; clicked => { root.remove-folder(i); } }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Button { text: "Add folder"; primary: true; clicked => { root.add-folder(); } }
+                        Button { text: "Rescan"; clicked => { root.rescan(); } }
+                    }
+                    Text { text: "About"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                    Text {
+                        text: "Waves (Rust preview). Free software under the GNU GPL, version 3 or later.\nPowered by libVLC " + root.engine-version + " from the VideoLAN project, and Slint.";
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
                 }
 
                 if root.status-message != "": Rectangle {
@@ -284,21 +684,44 @@ export component AppWindow inherits Window {
                     padding-left: 16px;
                     padding-right: 16px;
                     spacing: 16px;
-                    VerticalLayout {
-                        width: 280px;
-                        alignment: center;
-                        Text { text: root.track-title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
-                        Text { text: root.track-subtitle; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+                    HorizontalLayout {
+                        width: 300px;
+                        spacing: 12px;
+                        if root.has-track: VerticalLayout {
+                            alignment: center;
+                            Cover {
+                                width: 58px;
+                                height: 58px;
+                                source: root.track-cover;
+                                has-image: root.track-has-cover;
+                                TouchArea { clicked => { root.navigate("now"); } mouse-cursor: pointer; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: root.track-title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
+                            Text { text: root.track-artist; color: Theme.text-secondary; font-size: 12px; overflow: elide; }
+                        }
                     }
                     VerticalLayout {
                         alignment: center;
                         spacing: 4px;
                         HorizontalLayout {
                             alignment: center;
+                            spacing: 10px;
+                            IconButton { icon: @image-url("icons/shuffle.svg"); icon-size: 18px; active: root.shuffle; clicked => { root.toggle-shuffle(); } }
+                            IconButton { icon: @image-url("icons/previous.svg"); clicked => { root.previous(); } }
                             IconButton {
                                 icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
                                 filled: true;
                                 clicked => { root.toggle-play(); }
+                            }
+                            IconButton { icon: @image-url("icons/next.svg"); clicked => { root.next(); } }
+                            IconButton {
+                                icon: root.repeat-mode == 2 ? @image-url("icons/repeat-one.svg") : @image-url("icons/repeat.svg");
+                                icon-size: 18px;
+                                active: root.repeat-mode != 0;
+                                clicked => { root.cycle-repeat(); }
                             }
                         }
                         HorizontalLayout {
@@ -313,9 +736,15 @@ export component AppWindow inherits Window {
                         }
                     }
                     HorizontalLayout {
-                        width: 220px;
+                        width: 300px;
                         alignment: end;
                         spacing: 8px;
+                        IconButton {
+                            icon: @image-url("icons/lyrics.svg");
+                            icon-size: 18px;
+                            active: root.page == "now";
+                            clicked => { root.navigate("now"); }
+                        }
                         VerticalLayout {
                             alignment: center;
                             Image { source: @image-url("icons/volume.svg"); width: 18px; height: 18px; colorize: Theme.text-primary; }
