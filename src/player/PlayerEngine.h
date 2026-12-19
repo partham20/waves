@@ -1,0 +1,137 @@
+#pragma once
+
+#include <QObject>
+#include <QTimer>
+#include <QUrl>
+
+#include <random>
+
+#include "library/Track.h"
+#include "player/QueueModel.h"
+
+struct libvlc_instance_t;
+struct libvlc_media_player_t;
+struct libvlc_event_t;
+
+namespace Waves {
+
+class TrackModel;
+
+// Plays the queue through libVLC. Exposed to QML as the "Player" singleton.
+// libVLC calls back on its own threads; every callback is forwarded to the
+// Qt thread before touching state.
+class PlayerEngine : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY stateChanged)
+    Q_PROPERTY(bool hasTrack READ hasTrack NOTIFY currentTrackChanged)
+    Q_PROPERTY(QString title READ title NOTIFY currentTrackChanged)
+    Q_PROPERTY(QString artist READ artist NOTIFY currentTrackChanged)
+    Q_PROPERTY(QString album READ album NOTIFY currentTrackChanged)
+    Q_PROPERTY(QString albumArtist READ albumArtist NOTIFY currentTrackChanged)
+    Q_PROPERTY(QString path READ path NOTIFY currentTrackChanged)
+    Q_PROPERTY(QUrl coverUrl READ coverUrl NOTIFY currentTrackChanged)
+    Q_PROPERTY(qint64 position READ position NOTIFY positionChanged)
+    Q_PROPERTY(qint64 duration READ duration NOTIFY durationChanged)
+    Q_PROPERTY(int volume READ volume WRITE setVolume NOTIFY volumeChanged)
+    Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY volumeChanged)
+    Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
+    Q_PROPERTY(RepeatMode repeat READ repeat WRITE setRepeat NOTIFY repeatChanged)
+    Q_PROPERTY(QueueModel *queue READ queue CONSTANT)
+    Q_PROPERTY(QString errorString READ errorString NOTIFY errorChanged)
+    Q_PROPERTY(QString libvlcVersion READ libvlcVersion CONSTANT)
+
+public:
+    enum State { Stopped, Opening, Playing, Paused, Error };
+    Q_ENUM(State)
+    enum RepeatMode { RepeatOff, RepeatAll, RepeatOne };
+    Q_ENUM(RepeatMode)
+
+    explicit PlayerEngine(QObject *parent = nullptr);
+    ~PlayerEngine() override;
+
+    bool isReady() const { return m_player != nullptr; }
+
+    State state() const { return m_state; }
+    bool playing() const { return m_state == Playing || m_state == Opening; }
+    bool hasTrack() const { return current() != nullptr; }
+    QString title() const;
+    QString artist() const;
+    QString album() const;
+    QString albumArtist() const;
+    QString path() const;
+    QUrl coverUrl() const;
+    qint64 position() const { return m_position; }
+    qint64 duration() const { return m_duration; }
+    int volume() const { return m_volume; }
+    void setVolume(int v);
+    bool muted() const { return m_muted; }
+    void setMuted(bool m);
+    bool shuffle() const { return m_shuffle; }
+    void setShuffle(bool s);
+    RepeatMode repeat() const { return m_repeat; }
+    void setRepeat(RepeatMode r);
+    QueueModel *queue() { return &m_queue; }
+    QString errorString() const { return m_error; }
+    QString libvlcVersion() const;
+
+    void playTracks(const QList<Track> &tracks, int startIndex);
+
+    Q_INVOKABLE void playFromModel(QObject *trackModel, int row);
+    Q_INVOKABLE void shuffleModel(QObject *trackModel);
+    Q_INVOKABLE void queueNextFromModel(QObject *trackModel, int row);
+    Q_INVOKABLE void appendFromModel(QObject *trackModel, int row);
+    Q_INVOKABLE void playQueueIndex(int index);
+    Q_INVOKABLE void removeFromQueue(int index);
+    Q_INVOKABLE void moveInQueue(int from, int to);
+    Q_INVOKABLE void openFiles(const QList<QUrl> &urls);
+
+public slots:
+    void togglePlayPause();
+    void play();
+    void pause();
+    void stop();
+    void next();
+    void previous();
+    void seek(qint64 ms);
+    void cycleRepeat();
+
+signals:
+    void stateChanged();
+    void currentTrackChanged();
+    void positionChanged();
+    void durationChanged();
+    void volumeChanged();
+    void shuffleChanged();
+    void repeatChanged();
+    void errorChanged();
+
+private:
+    static void handleEvent(const libvlc_event_t *event, void *opaque);
+    const Track *current() const { return m_queue.at(m_queue.currentIndex()); }
+    void startIndex(int index);
+    void setState(State s);
+    void onEndReached();
+    void pollPosition();
+    int pickNextIndex(bool userAction);
+    void applyVolume();
+
+    libvlc_instance_t *m_vlc = nullptr;
+    libvlc_media_player_t *m_player = nullptr;
+    QueueModel m_queue;
+    QList<int> m_history; // indexes played, for Previous in shuffle mode
+    QTimer m_positionTimer;
+    State m_state = Stopped;
+    qint64 m_position = 0;
+    qint64 m_duration = 0;
+    int m_volume = 80;
+    bool m_muted = false;
+    bool m_shuffle = false;
+    RepeatMode m_repeat = RepeatOff;
+    QString m_error;
+    int m_consecutiveErrors = 0;
+    std::mt19937 m_rng{std::random_device{}()};
+};
+
+} // namespace Waves

@@ -1,0 +1,466 @@
+#include "player/PlayerEngine.h"
+
+#include <QDir>
+#include <QSettings>
+
+#include "library/Library.h"
+#include "library/TrackModel.h"
+#include "player/vlc.h"
+
+namespace Waves {
+
+namespace {
+
+const libvlc_event_type_t kEvents[] = {
+    libvlc_MediaPlayerOpening,
+    libvlc_MediaPlayerPlaying,
+    libvlc_MediaPlayerPaused,
+    libvlc_MediaPlayerStopped,
+    libvlc_MediaPlayerEndReached,
+    libvlc_MediaPlayerEncounteredError,
+    libvlc_MediaPlayerLengthChanged,
+};
+
+libvlc_media_t *mediaForPath(libvlc_instance_t *vlc, const QString &path)
+{
+    const QByteArray native = QDir::toNativeSeparators(path).toUtf8();
+#if WAVES_LIBVLC_4
+    Q_UNUSED(vlc);
+    return libvlc_media_new_path(native.constData());
+#else
+    return libvlc_media_new_path(vlc, native.constData());
+#endif
+}
+
+} // namespace
+
+PlayerEngine::PlayerEngine(QObject *parent)
+    : QObject(parent)
+{
+    const char *args[] = {
+        "--no-video-title-show",
+        "--no-snapshot-preview",
+        "--no-stats",
+        "--quiet",
+    };
+    m_vlc = libvlc_new(int(std::size(args)), args);
+    if (!m_vlc) {
+        m_error = tr("libVLC could not start. Check that the plugins folder sits next to Waves.");
+        m_state = Error;
+        return;
+    }
+    libvlc_set_user_agent(m_vlc, "Waves " WAVES_VERSION, "Waves/" WAVES_VERSION);
+    libvlc_set_app_id(m_vlc, "org.waves.Waves", WAVES_VERSION, "waves");
+
+    m_player = libvlc_media_player_new(m_vlc);
+    libvlc_event_manager_t *em = libvlc_media_player_event_manager(m_player);
+    for (libvlc_event_type_t type : kEvents)
+        libvlc_event_attach(em, type, &PlayerEngine::handleEvent, this);
+
+    QSettings settings;
+    m_volume = std::clamp(settings.value(QStringLiteral("player/volume"), 80).toInt(), 0, 100);
+    m_shuffle = settings.value(QStringLiteral("player/shuffle"), false).toBool();
+    m_repeat = RepeatMode(std::clamp(settings.value(QStringLiteral("player/repeat"), 0).toInt(), 0, 2));
+
+    // Smooth position updates for the seek bar and lyrics.
+    m_positionTimer.setInterval(100);
+    connect(&m_positionTimer, &QTimer::timeout, this, &PlayerEngine::pollPosition);
+}
+
+PlayerEngine::~PlayerEngine()
+{
+    if (m_player) {
+        libvlc_event_manager_t *em = libvlc_media_player_event_manager(m_player);
+        for (libvlc_event_type_t type : kEvents)
+            libvlc_event_detach(em, type, &PlayerEngine::handleEvent, this);
+#if WAVES_LIBVLC_4
+        libvlc_media_player_stop_async(m_player);
+#else
+        libvlc_media_player_stop(m_player);
+#endif
+        libvlc_media_player_release(m_player);
+    }
+    if (m_vlc)
+        libvlc_release(m_vlc);
+}
+
+QString PlayerEngine::libvlcVersion() const
+{
+    return QString::fromUtf8(libvlc_get_version());
+}
+
+// Runs on a libVLC thread: copy what we need and hop to the Qt thread.
+// Never call back into libVLC from here; that deadlocks.
+void PlayerEngine::handleEvent(const libvlc_event_t *event, void *opaque)
+{
+    auto *self = static_cast<PlayerEngine *>(opaque);
+    const int type = event->type;
+    const qint64 length = (type == libvlc_MediaPlayerLengthChanged) ? qint64(event->u.media_player_length_changed.new_length) : 0;
+
+    QMetaObject::invokeMethod(self, [self, type, length] {
+        switch (type) {
+        case libvlc_MediaPlayerOpening: self->setState(Opening); break;
+        case libvlc_MediaPlayerPlaying:
+            self->m_consecutiveErrors = 0;
+            self->applyVolume(); // the audio output only exists once playing
+            self->setState(Playing);
+            break;
+        case libvlc_MediaPlayerPaused: self->setState(Paused); break;
+        case libvlc_MediaPlayerStopped:
+            if (self->m_state != Error)
+                self->setState(Stopped);
+            break;
+        case libvlc_MediaPlayerEndReached: self->onEndReached(); break;
+        case libvlc_MediaPlayerEncounteredError:
+            self->m_error = tr("Couldn't play \"%1\".").arg(self->title());
+            emit self->errorChanged();
+            self->setState(Error);
+            // Skip broken files rather than stalling the queue, but give up
+            // once every file in the queue has failed.
+            if (++self->m_consecutiveErrors < self->m_queue.count()) {
+                const int n = self->pickNextIndex(true);
+                if (n >= 0 && n != self->m_queue.currentIndex())
+                    self->startIndex(n);
+            }
+            break;
+        case libvlc_MediaPlayerLengthChanged:
+            if (length > 0 && length != self->m_duration) {
+                self->m_duration = length;
+                emit self->durationChanged();
+            }
+            break;
+        }
+    }, Qt::QueuedConnection);
+}
+
+void PlayerEngine::setState(State s)
+{
+    if (m_state == s)
+        return;
+    m_state = s;
+    if (s == Playing)
+        m_positionTimer.start();
+    else
+        m_positionTimer.stop();
+    pollPosition();
+    emit stateChanged();
+}
+
+void PlayerEngine::pollPosition()
+{
+    if (!m_player)
+        return;
+    const qint64 t = libvlc_media_player_get_time(m_player);
+    if (t >= 0 && t != m_position) {
+        m_position = t;
+        emit positionChanged();
+    }
+}
+
+QString PlayerEngine::title() const { return current() ? current()->displayTitle() : QString(); }
+QString PlayerEngine::artist() const { return current() ? current()->displayArtist() : QString(); }
+QString PlayerEngine::album() const { return current() ? current()->album : QString(); }
+QString PlayerEngine::albumArtist() const
+{
+    if (!current())
+        return {};
+    return current()->albumArtist.isEmpty() ? current()->artist : current()->albumArtist;
+}
+QString PlayerEngine::path() const { return current() ? current()->path : QString(); }
+QUrl PlayerEngine::coverUrl() const { return current() ? current()->coverUrl() : QUrl(); }
+
+void PlayerEngine::playTracks(const QList<Track> &tracks, int start)
+{
+    if (tracks.isEmpty())
+        return;
+    m_history.clear();
+    m_queue.setTracks(tracks, -1);
+    startIndex(std::clamp(start, 0, int(tracks.size()) - 1));
+}
+
+static TrackModel *asTrackModel(QObject *o)
+{
+    return qobject_cast<TrackModel *>(o);
+}
+
+void PlayerEngine::playFromModel(QObject *trackModel, int row)
+{
+    if (auto *m = asTrackModel(trackModel))
+        playTracks(m->tracks(), row);
+}
+
+void PlayerEngine::shuffleModel(QObject *trackModel)
+{
+    auto *m = asTrackModel(trackModel);
+    if (!m || m->tracks().isEmpty())
+        return;
+    setShuffle(true);
+    playTracks(m->tracks(), std::uniform_int_distribution<int>(0, int(m->tracks().size()) - 1)(m_rng));
+}
+
+void PlayerEngine::queueNextFromModel(QObject *trackModel, int row)
+{
+    auto *m = asTrackModel(trackModel);
+    if (!m || row < 0 || row >= m->tracks().size())
+        return;
+    if (!hasTrack()) {
+        playTracks({m->tracks().at(row)}, 0);
+        return;
+    }
+    m_queue.insertNext(m->tracks().at(row));
+}
+
+void PlayerEngine::appendFromModel(QObject *trackModel, int row)
+{
+    auto *m = asTrackModel(trackModel);
+    if (!m || row < 0 || row >= m->tracks().size())
+        return;
+    if (!hasTrack()) {
+        playTracks({m->tracks().at(row)}, 0);
+        return;
+    }
+    m_queue.append({m->tracks().at(row)});
+}
+
+void PlayerEngine::openFiles(const QList<QUrl> &urls)
+{
+    QList<Track> tracks;
+    Library *lib = Library::instance();
+    for (const QUrl &url : urls) {
+        if (!url.isLocalFile())
+            continue;
+        const QString p = url.toLocalFile();
+        if (lib)
+            tracks.append(lib->trackForPath(p));
+        else {
+            Track t;
+            t.path = p;
+            tracks.append(t);
+        }
+    }
+    playTracks(tracks, 0);
+}
+
+void PlayerEngine::playQueueIndex(int index)
+{
+    if (m_queue.at(index))
+        startIndex(index);
+}
+
+void PlayerEngine::removeFromQueue(int index)
+{
+    const bool wasCurrent = index == m_queue.currentIndex();
+    m_queue.removeAt(index);
+    m_history.clear();
+    if (wasCurrent) {
+        if (m_queue.at(index))
+            startIndex(index);
+        else
+            stop();
+    }
+}
+
+void PlayerEngine::moveInQueue(int from, int to)
+{
+    m_queue.move(from, to);
+    m_history.clear();
+}
+
+void PlayerEngine::startIndex(int index)
+{
+    const Track *track = m_queue.at(index);
+    if (!m_player || !track)
+        return;
+
+    if (m_queue.currentIndex() >= 0 && m_queue.currentIndex() != index)
+        m_history.append(m_queue.currentIndex());
+    m_queue.setCurrentIndex(index);
+
+    libvlc_media_t *media = mediaForPath(m_vlc, track->path);
+    if (!media) {
+        m_error = tr("Couldn't open \"%1\".").arg(track->displayTitle());
+        emit errorChanged();
+        return;
+    }
+    libvlc_media_player_set_media(m_player, media);
+    libvlc_media_release(media);
+
+    if (!m_error.isEmpty()) {
+        m_error.clear();
+        emit errorChanged();
+    }
+    m_position = 0;
+    m_duration = track->durationMs;
+    emit positionChanged();
+    emit durationChanged();
+    emit currentTrackChanged();
+
+    libvlc_media_player_play(m_player);
+    applyVolume();
+}
+
+void PlayerEngine::togglePlayPause()
+{
+    if (!m_player)
+        return;
+    if (m_state == Playing || m_state == Opening)
+        pause();
+    else
+        play();
+}
+
+void PlayerEngine::play()
+{
+    if (!m_player)
+        return;
+    if (m_state == Paused) {
+        libvlc_media_player_set_pause(m_player, 0);
+    } else if (hasTrack()) {
+        startIndex(m_queue.currentIndex());
+    } else if (m_queue.count() > 0) {
+        startIndex(0);
+    }
+}
+
+void PlayerEngine::pause()
+{
+    if (m_player)
+        libvlc_media_player_set_pause(m_player, 1);
+}
+
+void PlayerEngine::stop()
+{
+    if (!m_player)
+        return;
+#if WAVES_LIBVLC_4
+    libvlc_media_player_stop_async(m_player);
+#else
+    libvlc_media_player_stop(m_player);
+#endif
+    m_position = 0;
+    emit positionChanged();
+}
+
+int PlayerEngine::pickNextIndex(bool userAction)
+{
+    const int count = m_queue.count();
+    const int cur = m_queue.currentIndex();
+    if (count == 0)
+        return -1;
+    if (m_repeat == RepeatOne && !userAction)
+        return cur;
+    if (m_shuffle && count > 1) {
+        int n = cur;
+        while (n == cur)
+            n = std::uniform_int_distribution<int>(0, count - 1)(m_rng);
+        return n;
+    }
+    if (cur + 1 < count)
+        return cur + 1;
+    return m_repeat == RepeatOff ? -1 : 0;
+}
+
+void PlayerEngine::onEndReached()
+{
+    const int n = pickNextIndex(false);
+    if (n < 0) {
+        setState(Stopped);
+        m_position = 0;
+        emit positionChanged();
+        return;
+    }
+    startIndex(n);
+}
+
+void PlayerEngine::next()
+{
+    const int n = pickNextIndex(true);
+    if (n >= 0)
+        startIndex(n);
+}
+
+void PlayerEngine::previous()
+{
+    // Like most players: restart the song unless we're near its start.
+    if (m_position > 3000 || m_queue.currentIndex() < 0) {
+        seek(0);
+        return;
+    }
+    if (m_shuffle && !m_history.isEmpty()) {
+        const int prev = m_history.takeLast();
+        m_queue.setCurrentIndex(-1); // don't record this jump in history
+        startIndex(prev);
+        return;
+    }
+    const int cur = m_queue.currentIndex();
+    if (cur > 0)
+        startIndex(cur - 1);
+    else
+        seek(0);
+}
+
+void PlayerEngine::seek(qint64 ms)
+{
+    if (!m_player)
+        return;
+    ms = std::max<qint64>(0, ms);
+#if WAVES_LIBVLC_4
+    libvlc_media_player_set_time(m_player, ms, false);
+#else
+    libvlc_media_player_set_time(m_player, ms);
+#endif
+    m_position = ms;
+    emit positionChanged();
+}
+
+void PlayerEngine::setVolume(int v)
+{
+    v = std::clamp(v, 0, 100);
+    if (v == m_volume)
+        return;
+    m_volume = v;
+    QSettings().setValue(QStringLiteral("player/volume"), v);
+    applyVolume();
+    emit volumeChanged();
+}
+
+void PlayerEngine::setMuted(bool m)
+{
+    if (m == m_muted)
+        return;
+    m_muted = m;
+    applyVolume();
+    emit volumeChanged();
+}
+
+void PlayerEngine::applyVolume()
+{
+    if (m_player)
+        libvlc_audio_set_volume(m_player, m_muted ? 0 : m_volume);
+}
+
+void PlayerEngine::setShuffle(bool s)
+{
+    if (s == m_shuffle)
+        return;
+    m_shuffle = s;
+    m_history.clear();
+    QSettings().setValue(QStringLiteral("player/shuffle"), s);
+    emit shuffleChanged();
+}
+
+void PlayerEngine::setRepeat(RepeatMode r)
+{
+    if (r == m_repeat)
+        return;
+    m_repeat = r;
+    QSettings().setValue(QStringLiteral("player/repeat"), int(r));
+    emit repeatChanged();
+}
+
+void PlayerEngine::cycleRepeat()
+{
+    setRepeat(RepeatMode((int(m_repeat) + 1) % 3));
+}
+
+} // namespace Waves
