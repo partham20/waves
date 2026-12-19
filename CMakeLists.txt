@@ -29,6 +29,8 @@ add_library(waves_core STATIC
     src/player/VideoFrameSource.h
     src/player/VideoItem.cpp
     src/player/VideoItem.h
+    src/player/Thumbnailer.cpp
+    src/player/Thumbnailer.h
     src/player/vlc.h
     src/library/Track.h
     src/library/TagReader.cpp
@@ -61,9 +63,27 @@ target_link_libraries(waves_core PUBLIC
 
 qt_add_executable(Waves WIN32 MACOSX_BUNDLE
     src/main.cpp
+    src/platform/MediaControls.cpp
+    src/platform/MediaControls.h
 )
-if(WIN32)
-    target_sources(Waves PRIVATE packaging/windows/waves.rc)
+# System media controls: Windows overlay, MPRIS on Linux.
+if(WIN32 AND MSVC)
+    target_sources(Waves PRIVATE packaging/windows/waves.rc src/platform/MediaControlsWin.cpp)
+    target_link_libraries(Waves PRIVATE windowsapp)
+    target_compile_options(Waves PRIVATE /bigobj /permissive-)
+elseif(UNIX AND NOT APPLE)
+    find_package(Qt6 COMPONENTS DBus QUIET)
+    if(Qt6DBus_FOUND)
+        target_sources(Waves PRIVATE src/platform/MediaControlsMpris.cpp)
+        target_link_libraries(Waves PRIVATE Qt6::DBus)
+    else()
+        target_sources(Waves PRIVATE src/platform/MediaControlsNone.cpp)
+    endif()
+else()
+    if(WIN32)
+        target_sources(Waves PRIVATE packaging/windows/waves.rc)
+    endif()
+    target_sources(Waves PRIVATE src/platform/MediaControlsNone.cpp)
 endif()
 
 set(WAVES_QML_FILES

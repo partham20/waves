@@ -47,18 +47,28 @@ Item {
                 required property string folder
                 required property string durationText
                 required property string sizeText
+                required property url thumbnailUrl
                 width: list.width
-                height: 56
+                height: 76
                 hoverEnabled: true
                 onDoubleClicked: Player.openFiles([videos.urlAt(index)])
                 background: Rectangle { radius: Theme.radius; color: item.hovered ? Theme.surfaceHover : "transparent" }
                 contentItem: RowLayout {
                     spacing: 14
                     Rectangle {
-                        Layout.preferredWidth: 64; Layout.preferredHeight: 38
-                        radius: 4
+                        Layout.preferredWidth: 107; Layout.preferredHeight: 60
+                        radius: 6
+                        clip: true
                         color: Theme.surfaceActive
-                        Image { anchors.centerIn: parent; source: Theme.icon("video"); sourceSize: Qt.size(20, 20); opacity: 0.8 }
+                        Image { anchors.centerIn: parent; source: Theme.icon("video"); sourceSize: Qt.size(20, 20); opacity: 0.8; visible: thumb.status !== Image.Ready }
+                        Image {
+                            id: thumb
+                            anchors.fill: parent
+                            source: item.thumbnailUrl
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            sourceSize.width: 214
+                        }
                     }
                     ColumnLayout {
                         Layout.fillWidth: true

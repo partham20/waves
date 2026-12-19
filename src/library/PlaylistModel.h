@@ -48,7 +48,7 @@ class VideoModel : public QAbstractListModel
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY searchChanged)
 
 public:
-    enum Roles { PathRole = Qt::UserRole + 1, TitleRole, FolderRole, DurationTextRole, SizeTextRole };
+    enum Roles { PathRole = Qt::UserRole + 1, TitleRole, FolderRole, DurationTextRole, SizeTextRole, ThumbnailRole };
 
     struct Video
     {

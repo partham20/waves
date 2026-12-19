@@ -4,6 +4,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
 #include <QtQml>
@@ -16,6 +17,8 @@
 #include "lyrics/LyricsModel.h"
 #include "player/PlayerEngine.h"
 #include "player/VideoItem.h"
+#include "player/Thumbnailer.h"
+#include "platform/MediaControls.h"
 
 using namespace Waves;
 
@@ -36,6 +39,7 @@ int main(int argc, char *argv[])
 
     PlayerEngine player;
     LyricsModel lyrics;
+    Thumbnailer thumbnailer;
     QObject::connect(&player, &PlayerEngine::currentTrackChanged, &lyrics, [&] { lyrics.loadForTrack(player.path()); });
     QObject::connect(&player, &PlayerEngine::positionChanged, &lyrics, [&] { lyrics.setPosition(player.position()); });
 
@@ -59,6 +63,9 @@ int main(int argc, char *argv[])
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Waves/Main.qml")));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // Media keys and the system's now-playing overlay.
+    MediaControls mediaControls(&player, qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
 
     // "Open with Waves" / files passed on the command line.
     QList<QUrl> files;

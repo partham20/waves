@@ -53,6 +53,102 @@ Item {
             }
             Label { visible: Library.lastError.length > 0; text: Library.lastError; color: Theme.danger; wrapMode: Text.WordWrap; Layout.fillWidth: true }
 
+            Label { text: qsTr("Audio"); color: Theme.textPrimary; font.pixelSize: Theme.fontTitle; font.weight: Font.DemiBold; Layout.topMargin: 18 }
+            RowLayout {
+                spacing: 10
+                Label { text: qsTr("Output device"); color: Theme.textSecondary; Layout.preferredWidth: 120 }
+                ComboBox {
+                    id: deviceBox
+                    Layout.preferredWidth: 360
+                    model: Player.audioDevices
+                    textRole: "name"
+                    valueRole: "id"
+                    Component.onCompleted: currentIndex = Math.max(0, indexOfValue(Player.audioDevice))
+                    onActivated: Player.audioDevice = currentValue
+                    Connections {
+                        target: Player
+                        function onAudioDevicesChanged() { deviceBox.currentIndex = Math.max(0, deviceBox.indexOfValue(Player.audioDevice)) }
+                    }
+                }
+                Button { text: qsTr("Refresh"); flat: true; onClicked: Player.refreshAudioDevices() }
+            }
+
+            RowLayout {
+                spacing: 10
+                Layout.topMargin: 6
+                Label { text: qsTr("Equalizer"); color: Theme.textSecondary; Layout.preferredWidth: 120 }
+                Switch {
+                    checked: Player.equalizerEnabled
+                    onToggled: Player.equalizerEnabled = checked
+                }
+                ComboBox {
+                    id: presetBox
+                    Layout.preferredWidth: 200
+                    enabled: Player.equalizerEnabled
+                    model: [qsTr("Custom")].concat(Player.equalizerPresets)
+                    currentIndex: Player.equalizerPreset + 1
+                    onActivated: (i) => { if (i > 0) Player.applyEqualizerPreset(i - 1) }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 230
+                radius: Theme.radiusLarge
+                color: Theme.surface
+                opacity: Player.equalizerEnabled ? 1 : 0.45
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 4
+                    ColumnLayout {
+                        Layout.fillHeight: true
+                        Slider {
+                            Layout.fillHeight: true
+                            Layout.alignment: Qt.AlignHCenter
+                            orientation: Qt.Vertical
+                            from: -20; to: 20; stepSize: 0.5
+                            enabled: Player.equalizerEnabled
+                            value: Player.equalizerPreamp
+                            onMoved: Player.equalizerPreamp = value
+                        }
+                        Label { Layout.alignment: Qt.AlignHCenter; text: qsTr("Preamp"); color: Theme.textSecondary; font.pixelSize: 11 }
+                    }
+                    Rectangle { Layout.fillHeight: true; width: 1; color: Theme.border; Layout.margins: 6 }
+                    Repeater {
+                        model: Player.equalizerBandLabels
+                        ColumnLayout {
+                            required property int index
+                            required property string modelData
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: Number(Player.equalizerGains[index]).toFixed(1)
+                                color: Theme.textMuted
+                                font.pixelSize: 10
+                            }
+                            Slider {
+                                Layout.fillHeight: true
+                                Layout.alignment: Qt.AlignHCenter
+                                orientation: Qt.Vertical
+                                from: -20; to: 20; stepSize: 0.5
+                                enabled: Player.equalizerEnabled
+                                value: Player.equalizerGains[index]
+                                onMoved: Player.setEqualizerBand(index, value)
+                            }
+                            Label { Layout.alignment: Qt.AlignHCenter; text: modelData; color: Theme.textSecondary; font.pixelSize: 11 }
+                        }
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontSmall
+                text: qsTr("Gains are in decibels. Large boosts can distort; lower the preamp if they do.")
+            }
+
             Label { text: qsTr("Lyrics"); color: Theme.textPrimary; font.pixelSize: Theme.fontTitle; font.weight: Font.DemiBold; Layout.topMargin: 18 }
             Label {
                 Layout.fillWidth: true

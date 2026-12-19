@@ -7,6 +7,7 @@
 
 #include "library/Library.h"
 #include "library/Track.h"
+#include "player/Thumbnailer.h"
 
 namespace Waves {
 
@@ -75,6 +76,14 @@ VideoModel::VideoModel(QObject *parent)
 {
     if (Library *lib = Library::instance())
         connect(lib, &Library::contentChanged, this, &VideoModel::reload);
+    if (Thumbnailer *t = Thumbnailer::instance()) {
+        connect(t, &Thumbnailer::thumbnailReady, this, [this](const QString &path) {
+            for (int i = 0; i < m_videos.size(); ++i) {
+                if (m_videos.at(i).path == path)
+                    emit dataChanged(index(i), index(i), {ThumbnailRole});
+            }
+        });
+    }
     QTimer::singleShot(0, this, &VideoModel::reload);
 }
 
@@ -95,6 +104,10 @@ QVariant VideoModel::data(const QModelIndex &index, int role) const
     case FolderRole: return v.folder;
     case DurationTextRole: return v.durationMs > 0 ? formatDuration(v.durationMs) : QString();
     case SizeTextRole: return QLocale().formattedDataSize(v.sizeBytes);
+    case ThumbnailRole: {
+        Thumbnailer *t = Thumbnailer::instance();
+        return t ? t->thumbnailUrl(v.path, v.durationMs) : QUrl();
+    }
     }
     return {};
 }
@@ -102,7 +115,7 @@ QVariant VideoModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> VideoModel::roleNames() const
 {
     return {{PathRole, "path"}, {TitleRole, "title"}, {FolderRole, "folder"},
-            {DurationTextRole, "durationText"}, {SizeTextRole, "sizeText"}};
+            {DurationTextRole, "durationText"}, {SizeTextRole, "sizeText"}, {ThumbnailRole, "thumbnailUrl"}};
 }
 
 void VideoModel::setSearch(const QString &search)

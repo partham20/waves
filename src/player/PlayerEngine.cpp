@@ -74,6 +74,18 @@ PlayerEngine::PlayerEngine(QObject *parent)
     m_shuffle = settings.value(QStringLiteral("player/shuffle"), false).toBool();
     m_repeat = RepeatMode(std::clamp(settings.value(QStringLiteral("player/repeat"), 0).toInt(), 0, 2));
 
+    // Equalizer: 10 bands in libVLC 3.
+    m_eqGains = QList<qreal>(int(libvlc_audio_equalizer_get_band_count()), 0.0);
+    m_eqEnabled = settings.value(QStringLiteral("audio/eqEnabled"), false).toBool();
+    m_eqPreset = settings.value(QStringLiteral("audio/eqPreset"), -1).toInt();
+    m_eqPreamp = settings.value(QStringLiteral("audio/eqPreamp"), 0.0).toDouble();
+    const QVariantList savedGains = settings.value(QStringLiteral("audio/eqGains")).toList();
+    for (int i = 0; i < m_eqGains.size() && i < savedGains.size(); ++i)
+        m_eqGains[i] = savedGains.at(i).toDouble();
+    m_audioDevice = settings.value(QStringLiteral("audio/device")).toString();
+    applyEqualizer();
+    refreshAudioDevices();
+
     // Smooth position updates for the seek bar and lyrics.
     m_positionTimer.setInterval(100);
     connect(&m_positionTimer, &QTimer::timeout, this, &PlayerEngine::pollPosition);
@@ -115,6 +127,9 @@ void PlayerEngine::handleEvent(const libvlc_event_t *event, void *opaque)
         case libvlc_MediaPlayerPlaying:
             self->m_consecutiveErrors = 0;
             self->applyVolume(); // the audio output only exists once playing
+            if (self->m_audioDevices.size() <= 1)
+                self->refreshAudioDevices();
+            self->applyAudioDevice();
             self->setState(Playing);
             break;
         case libvlc_MediaPlayerPaused: self->setState(Paused); break;
@@ -578,6 +593,158 @@ void PlayerEngine::addSubtitleFile(const QUrl &url)
         return;
     const QByteArray uri = url.toEncoded();
     libvlc_media_player_add_slave(m_player, libvlc_media_slave_type_subtitle, uri.constData(), true);
+}
+
+// --- Equalizer -------------------------------------------------------------
+
+QStringList PlayerEngine::equalizerPresets() const
+{
+    QStringList names;
+    const unsigned n = libvlc_audio_equalizer_get_preset_count();
+    for (unsigned i = 0; i < n; ++i)
+        names.append(QString::fromUtf8(libvlc_audio_equalizer_get_preset_name(i)));
+    return names;
+}
+
+QStringList PlayerEngine::equalizerBandLabels() const
+{
+    QStringList labels;
+    const unsigned n = libvlc_audio_equalizer_get_band_count();
+    for (unsigned i = 0; i < n; ++i) {
+        const float hz = libvlc_audio_equalizer_get_band_frequency(i);
+        labels.append(hz >= 1000 ? QStringLiteral("%1k").arg(double(hz) / 1000.0, 0, 'g', 2)
+                                 : QString::number(qRound(hz)));
+    }
+    return labels;
+}
+
+QVariantList PlayerEngine::equalizerGains() const
+{
+    QVariantList list;
+    for (qreal g : m_eqGains)
+        list.append(g);
+    return list;
+}
+
+void PlayerEngine::setEqualizerEnabled(bool on)
+{
+    if (on == m_eqEnabled)
+        return;
+    m_eqEnabled = on;
+    applyEqualizer();
+    saveEqualizer();
+    emit equalizerChanged();
+}
+
+void PlayerEngine::setEqualizerPreamp(qreal db)
+{
+    db = std::clamp(db, -20.0, 20.0);
+    if (qFuzzyCompare(db + 100, m_eqPreamp + 100))
+        return;
+    m_eqPreamp = db;
+    m_eqPreset = -1;
+    applyEqualizer();
+    saveEqualizer();
+    emit equalizerChanged();
+}
+
+void PlayerEngine::applyEqualizerPreset(int index)
+{
+    libvlc_equalizer_t *eq = libvlc_audio_equalizer_new_from_preset(unsigned(index));
+    if (!eq)
+        return;
+    m_eqPreamp = libvlc_audio_equalizer_get_preamp(eq);
+    for (int i = 0; i < m_eqGains.size(); ++i)
+        m_eqGains[i] = libvlc_audio_equalizer_get_amp_at_index(eq, unsigned(i));
+    libvlc_audio_equalizer_release(eq);
+    m_eqPreset = index;
+    m_eqEnabled = true;
+    applyEqualizer();
+    saveEqualizer();
+    emit equalizerChanged();
+}
+
+void PlayerEngine::setEqualizerBand(int band, qreal db)
+{
+    if (band < 0 || band >= m_eqGains.size())
+        return;
+    m_eqGains[band] = std::clamp(db, -20.0, 20.0);
+    m_eqPreset = -1;
+    applyEqualizer();
+    saveEqualizer();
+    emit equalizerChanged();
+}
+
+void PlayerEngine::applyEqualizer()
+{
+    if (!m_player)
+        return;
+    if (!m_eqEnabled) {
+        libvlc_media_player_set_equalizer(m_player, nullptr);
+        return;
+    }
+    libvlc_equalizer_t *eq = libvlc_audio_equalizer_new();
+    if (!eq)
+        return;
+    libvlc_audio_equalizer_set_preamp(eq, float(m_eqPreamp));
+    for (int i = 0; i < m_eqGains.size(); ++i)
+        libvlc_audio_equalizer_set_amp_at_index(eq, float(m_eqGains.at(i)), unsigned(i));
+    libvlc_media_player_set_equalizer(m_player, eq); // the player keeps its own copy
+    libvlc_audio_equalizer_release(eq);
+}
+
+void PlayerEngine::saveEqualizer()
+{
+    QSettings settings;
+    settings.setValue(QStringLiteral("audio/eqEnabled"), m_eqEnabled);
+    settings.setValue(QStringLiteral("audio/eqPreset"), m_eqPreset);
+    settings.setValue(QStringLiteral("audio/eqPreamp"), m_eqPreamp);
+    settings.setValue(QStringLiteral("audio/eqGains"), equalizerGains());
+}
+
+// --- Audio output device -----------------------------------------------------
+
+void PlayerEngine::refreshAudioDevices()
+{
+    QVariantList devices{QVariantMap{{QStringLiteral("id"), QString()}, {QStringLiteral("name"), tr("System default")}}};
+    if (m_player) {
+        libvlc_audio_output_device_t *list = libvlc_audio_output_device_enum(m_player);
+        for (auto *d = list; d; d = d->p_next) {
+            const QString id = QString::fromUtf8(d->psz_device ? d->psz_device : "");
+            if (id.isEmpty())
+                continue;
+            const QString name = QString::fromUtf8(d->psz_description ? d->psz_description : d->psz_device);
+            devices.append(QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("name"), name}});
+        }
+        if (list)
+            libvlc_audio_output_device_list_release(list);
+    }
+    if (devices != m_audioDevices) {
+        m_audioDevices = devices;
+        emit audioDevicesChanged();
+    }
+}
+
+void PlayerEngine::setAudioDevice(const QString &id)
+{
+    if (id == m_audioDevice)
+        return;
+    m_audioDevice = id;
+    QSettings().setValue(QStringLiteral("audio/device"), id);
+    applyAudioDevice();
+    emit audioDeviceChanged();
+}
+
+void PlayerEngine::applyAudioDevice()
+{
+    if (!m_player || m_audioDevice.isEmpty())
+        return;
+    const QByteArray id = m_audioDevice.toUtf8();
+#if WAVES_LIBVLC_4
+    libvlc_audio_output_device_set(m_player, id.constData());
+#else
+    libvlc_audio_output_device_set(m_player, nullptr, id.constData());
+#endif
 }
 
 } // namespace Waves

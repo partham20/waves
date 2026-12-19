@@ -50,6 +50,16 @@ class PlayerEngine : public QObject
     Q_PROPERTY(int audioTrack READ audioTrack WRITE setAudioTrack NOTIFY tracksChanged)
     Q_PROPERTY(int subtitleTrack READ subtitleTrack WRITE setSubtitleTrack NOTIFY tracksChanged)
 
+    // Audio settings
+    Q_PROPERTY(bool equalizerEnabled READ equalizerEnabled WRITE setEqualizerEnabled NOTIFY equalizerChanged)
+    Q_PROPERTY(QStringList equalizerPresets READ equalizerPresets CONSTANT)
+    Q_PROPERTY(QStringList equalizerBandLabels READ equalizerBandLabels CONSTANT)
+    Q_PROPERTY(QVariantList equalizerGains READ equalizerGains NOTIFY equalizerChanged)
+    Q_PROPERTY(qreal equalizerPreamp READ equalizerPreamp WRITE setEqualizerPreamp NOTIFY equalizerChanged)
+    Q_PROPERTY(int equalizerPreset READ equalizerPreset NOTIFY equalizerChanged)
+    Q_PROPERTY(QVariantList audioDevices READ audioDevices NOTIFY audioDevicesChanged)
+    Q_PROPERTY(QString audioDevice READ audioDevice WRITE setAudioDevice NOTIFY audioDeviceChanged)
+
 public:
     enum State { Stopped, Opening, Playing, Paused, Error };
     Q_ENUM(State)
@@ -98,6 +108,23 @@ public:
     void setSubtitleTrack(int id);
     Q_INVOKABLE void addSubtitleFile(const QUrl &url);
 
+    bool equalizerEnabled() const { return m_eqEnabled; }
+    void setEqualizerEnabled(bool on);
+    QStringList equalizerPresets() const;
+    QStringList equalizerBandLabels() const;
+    QVariantList equalizerGains() const;
+    qreal equalizerPreamp() const { return m_eqPreamp; }
+    void setEqualizerPreamp(qreal db);
+    int equalizerPreset() const { return m_eqPreset; } // -1 = custom
+    Q_INVOKABLE void applyEqualizerPreset(int index);
+    Q_INVOKABLE void setEqualizerBand(int band, qreal db);
+
+    // Each entry: { id, name }; the first is { id: "", name: "System default" }.
+    QVariantList audioDevices() const { return m_audioDevices; }
+    QString audioDevice() const { return m_audioDevice; }
+    void setAudioDevice(const QString &id);
+    Q_INVOKABLE void refreshAudioDevices();
+
     void playTracks(const QList<Track> &tracks, int startIndex);
 
     Q_INVOKABLE void playFromModel(QObject *trackModel, int row);
@@ -131,6 +158,9 @@ signals:
     void hasVideoChanged();
     void rateChanged();
     void tracksChanged();
+    void equalizerChanged();
+    void audioDevicesChanged();
+    void audioDeviceChanged();
 
 private:
     static void handleEvent(const libvlc_event_t *event, void *opaque);
@@ -141,12 +171,21 @@ private:
     void pollPosition();
     int pickNextIndex(bool userAction);
     void applyVolume();
+    void applyEqualizer();
+    void applyAudioDevice();
+    void saveEqualizer();
 
     libvlc_instance_t *m_vlc = nullptr;
     libvlc_media_player_t *m_player = nullptr;
     QueueModel m_queue;
     VideoFrameSource m_video;
     qreal m_rate = 1.0;
+    bool m_eqEnabled = false;
+    int m_eqPreset = -1;
+    qreal m_eqPreamp = 0;
+    QList<qreal> m_eqGains;
+    QVariantList m_audioDevices;
+    QString m_audioDevice;
     QList<int> m_history; // indexes played, for Previous in shuffle mode
     QTimer m_positionTimer;
     State m_state = Stopped;
