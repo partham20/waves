@@ -25,8 +25,12 @@ impl LyricsSync {
     /// Loads `<audio>.lrc` next to the file, if there is one.
     pub fn load_sidecar(audio: &Path) -> Option<Self> {
         let path = find_sidecar(audio)?;
-        let text = decode(&std::fs::read(path).ok()?);
-        let lyrics = parse(&text);
+        Self::from_text(&decode(&std::fs::read(path).ok()?))
+    }
+
+    /// Lyrics from LRC text, or plain text when it has no timings.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let lyrics = parse(text);
         if lyrics.is_synced() {
             Some(Self::new(lyrics))
         } else if !text.trim().is_empty() {
@@ -45,6 +49,13 @@ impl LyricsSync {
             self.current = idx;
             idx
         })
+    }
+
+    /// Karaoke: the sung part of the current line at `position_ms`, when the
+    /// lyrics time single words.
+    pub fn sung(&self, position_ms: u64) -> Option<String> {
+        let adjusted = (position_ms as i64 + self.user_offset_ms).max(0) as u64;
+        self.lyrics.lines.get(self.current?)?.sung_at(adjusted)
     }
 
     pub fn current(&self) -> Option<usize> {

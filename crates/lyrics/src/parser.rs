@@ -1,10 +1,34 @@
 use std::borrow::Cow;
 
 /// One timed line. `text` is empty for an instrumental break.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    /// Word timings from enhanced LRC (`<mm:ss.xx>word`), for karaoke-style
+    /// highlighting. Empty when the file only times whole lines.
+    pub words: Vec<LyricWord>,
+}
+
+/// A piece of a line and when it is sung. `text` keeps its spaces, so the
+/// pieces joined give the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricWord {
+    pub time_ms: u64,
+    pub text: String,
+}
+
+impl LyricLine {
+    /// The part of the line already sung at `position_ms`, whole words only.
+    /// None when the line has no word timings.
+    pub fn sung_at(&self, position_ms: u64) -> Option<String> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let joined: String =
+            self.words.iter().take_while(|w| w.time_ms <= position_ms).map(|w| w.text.as_str()).collect();
+        Some(joined.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
 }
 
 /// A parsed `.lrc` file. `lines` are sorted by time with `[offset:]` applied.
@@ -37,7 +61,7 @@ impl Lyrics {
 /// blank stamped lines (kept as empty breaks).
 pub fn parse(text: &str) -> Lyrics {
     let mut lyrics = Lyrics::default();
-    let mut pending: Vec<(u64, usize, String)> = Vec::new();
+    let mut pending: Vec<(u64, usize, String, Vec<LyricWord>)> = Vec::new();
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -64,19 +88,30 @@ pub fn parse(text: &str) -> Lyrics {
             continue;
         }
 
+        let words = split_words(rest, times[0]);
         let text = strip_word_stamps(rest);
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        for t in times {
+        for &t in &times {
             let order = pending.len();
-            pending.push((t, order, text.clone()));
+            // A line repeated at several times: its words move with it.
+            let shifted = words
+                .iter()
+                .map(|w| LyricWord { time_ms: (w.time_ms + t).saturating_sub(times[0]), text: w.text.clone() })
+                .collect();
+            pending.push((t, order, text.clone(), shifted));
         }
     }
 
-    pending.sort_by_key(|(t, order, _)| (*t, *order));
+    pending.sort_by_key(|(t, order, _, _)| (*t, *order));
     let offset = lyrics.offset_ms;
+    let shift = |t: u64| (t as i64 - offset).max(0) as u64;
     lyrics.lines = pending
         .into_iter()
-        .map(|(t, _, text)| LyricLine { time_ms: (t as i64 - offset).max(0) as u64, text })
+        .map(|(t, _, text, words)| LyricLine {
+            time_ms: shift(t),
+            text,
+            words: words.into_iter().map(|w| LyricWord { time_ms: shift(w.time_ms), text: w.text }).collect(),
+        })
         .collect();
     lyrics
 }
@@ -134,6 +169,52 @@ fn parse_meta_tag(s: &str) -> Option<(&str, &str)> {
     key.chars().all(|c| c.is_ascii_alphabetic()).then_some((key.trim(), value))
 }
 
+/// `<mm:ss.xx>` word stamps: the pieces of text after each one. Text before
+/// the first stamp is sung at the line's own time.
+fn split_words(s: &str, line_time: u64) -> Vec<LyricWord> {
+    let mut words = Vec::new();
+    let mut time = line_time;
+    let mut current = String::new();
+    let mut rest = s;
+    let mut any = false;
+    while let Some(start) = rest.find('<') {
+        current.push_str(&rest[..start]);
+        let tag = &rest[start..];
+        let stamp = tag.find('>').and_then(|end| parse_time_tag(&format!("[{}]", &tag[1..end])).map(|(t, _)| (t, end)));
+        match stamp {
+            Some((t, end)) => {
+                if !current.trim().is_empty() {
+                    words.push(LyricWord { time_ms: time, text: std::mem::take(&mut current) });
+                } else if !words.is_empty() {
+                    // keep the space between words with the word before it
+                    if let Some(last) = words.last_mut() {
+                        last.text.push_str(&current);
+                    }
+                    current.clear();
+                } else {
+                    current.clear();
+                }
+                time = t;
+                any = true;
+                rest = &tag[end + 1..];
+            }
+            None => {
+                current.push('<');
+                rest = &tag[1..];
+            }
+        }
+    }
+    current.push_str(rest);
+    if !current.trim().is_empty() {
+        words.push(LyricWord { time_ms: time, text: current });
+    }
+    if any {
+        words
+    } else {
+        Vec::new()
+    }
+}
+
 fn strip_word_stamps(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -158,7 +239,7 @@ mod tests {
     use super::*;
 
     fn line(t: u64, s: &str) -> LyricLine {
-        LyricLine { time_ms: t, text: s.into() }
+        LyricLine { time_ms: t, text: s.into(), words: Vec::new() }
     }
 
     #[test]
@@ -194,7 +275,21 @@ mod tests {
     #[test]
     fn enhanced_stamps_and_breaks() {
         let l = parse("[00:01.00]<00:01.00>Hello <00:01.50>world\r\n[00:04.00]\r\n");
-        assert_eq!(l.lines, vec![line(1000, "Hello world"), line(4000, "")]);
+        assert_eq!(l.lines[0].text, "Hello world");
+        assert_eq!(l.lines[1], line(4000, ""));
+        let w = &l.lines[0].words;
+        assert_eq!((w[0].time_ms, w[0].text.as_str()), (1000, "Hello "));
+        assert_eq!((w[1].time_ms, w[1].text.as_str()), (1500, "world"));
+    }
+
+    #[test]
+    fn karaoke_progress() {
+        let l = parse("[offset:+100]\n[00:10.00]<00:10.00>City <00:10.40>lights, <00:11.00>city <00:11.60>lights\n[00:20.00]plain line");
+        let first = &l.lines[0];
+        assert_eq!(first.sung_at(9_800), Some(String::new()));
+        assert_eq!(first.sung_at(10_350).as_deref(), Some("City lights,"));
+        assert_eq!(first.sung_at(20_000).as_deref(), Some("City lights, city lights"));
+        assert_eq!(l.lines[1].sung_at(20_000), None);
     }
 
     #[test]

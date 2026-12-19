@@ -38,11 +38,13 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 - **Videos page:** video files in your folders, with thumbnails Waves makes in the background.
 - **Speed, audio track, subtitles:** the 1× button on the player bar opens speed (0.5× to 2×), the audio track and subtitle choice, and loading a subtitle file. A subtitle file with the same name as the video loads by itself.
 
-Next: online lyrics (LRCLIB), word-by-word lyrics and an installer.
+- **Lyrics online:** a song with no `.lrc` file gets its lyrics from [LRCLIB](https://lrclib.net) (only title, artist, album and length are sent), kept on your computer afterwards. Turn it off in Settings.
+- **Word-by-word lyrics:** `.lrc` files with word timings (`<mm:ss.xx>word`, "enhanced LRC") light up each word as it's sung.
+- **Installer:** `Waves-Setup-<version>.exe` installs for your user only (no administrator prompt), with a Start menu entry, an optional desktop shortcut and "Open with Waves" for music and video files. Uninstall from Windows Settings.
 
 ## Running on Windows
 
-Download the build, right-click the zip and choose **Extract All**, then run `Waves.exe` from the extracted `Waves` folder (not from inside the zip). You can pass a file: `Waves.exe "song.mp3"`, or use **Open file…**.
+The easiest way is the installer, `Waves-Setup-<version>.exe`. Windows may warn that it's from an unknown publisher, because it isn't signed yet: choose **More info**, then **Run anyway**. Or use the zip: right-click it and choose **Extract All**, then run `Waves.exe` from the extracted `Waves` folder (not from inside the zip). You can pass a file: `Waves.exe "song.mp3"`, or use **Open file…**.
 
 If the window stays blank on a PC without proper graphics drivers, start it with the software renderer: set `SLINT_BACKEND=winit-software`.
 

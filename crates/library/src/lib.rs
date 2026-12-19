@@ -17,6 +17,15 @@ pub use scan::{read_cover, read_track, save_thumbnail, scan, thumbnail_path, Sca
 pub struct Paths {
     pub database: std::path::PathBuf,
     pub covers: std::path::PathBuf,
+    /// Lyrics found online, kept so they're only looked up once.
+    pub lyrics: std::path::PathBuf,
+}
+
+/// Where lyrics found online for a song are kept: `<sha1>.lrc`, or
+/// `<sha1>.none` when nothing was found.
+pub fn lyrics_cache_path(dir: &std::path::Path, song: &std::path::Path, found: bool) -> std::path::PathBuf {
+    let key = sha1_smol::Sha1::from(song.to_string_lossy().as_bytes()).digest().to_string();
+    dir.join(format!("{key}.{}", if found { "lrc" } else { "none" }))
 }
 
 impl Paths {
@@ -28,6 +37,7 @@ impl Paths {
         };
         let _ = std::fs::create_dir_all(&data);
         let _ = std::fs::create_dir_all(cache.join("covers"));
-        Paths { database: data.join("library.sqlite"), covers: cache.join("covers") }
+        let _ = std::fs::create_dir_all(data.join("lyrics"));
+        Paths { database: data.join("library.sqlite"), covers: cache.join("covers"), lyrics: data.join("lyrics") }
     }
 }

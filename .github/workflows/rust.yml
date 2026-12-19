@@ -138,3 +138,38 @@ jobs:
           name: Waves-rust-windows-x64
           path: dist/
           if-no-files-found: error
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc /Qp "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\Waves" "/DOutputDir=$PWD\installer" packaging\windows\waves.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Get-ChildItem installer
+
+      - name: Install silently, run, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem installer\*.exe)[0].FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=openwith' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Waves\Waves.exe"
+          if (-not (Test-Path $app)) { throw "Waves.exe was not installed" }
+          $env:SLINT_BACKEND = 'winit-software'
+          $env:WAVES_SMOKE_OUT = "$PWD\installed.txt"
+          $p = Start-Process -FilePath $app -ArgumentList 'test.mp4', '--smoke-test', '5' -PassThru -Wait
+          Get-Content installed.txt
+          $m = Select-String -Path installed.txt -Pattern 'frames=(\d+)'
+          if (-not $m -or [int]$m.Matches[0].Groups[1].Value -lt 20) { throw "The installed Waves showed no video" }
+          Start-Process "$env:LOCALAPPDATA\Programs\Waves\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep -Seconds 2
+          if (Test-Path $app) { throw "Uninstall left Waves.exe behind" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Waves-rust-windows-installer
+          path: installer/*.exe
+          if-no-files-found: error

@@ -285,6 +285,11 @@ component LyricsView inherits Rectangle {
     in property <int> current: -1;
     in property <string> plain;
     in property <bool> has-track;
+    /// Shown while lyrics are being looked up online.
+    in property <string> status;
+    /// Karaoke: the part of the current line already sung ("" when the
+    /// lyrics don't time single words).
+    in property <string> sung;
     callback line-clicked(int);
     property <length> row-height: 52px;
     clip: true;
@@ -304,8 +309,18 @@ component LyricsView inherits Rectangle {
                     font-size: 26px;
                     font-weight: 700;
                     overflow: elide;
-                    color: i == root.current ? Theme.text-primary : (i < root.current ? Theme.text-muted : Theme.text-secondary);
+                    color: i == root.current ? (root.sung != "" ? Theme.text-secondary : Theme.text-primary) : (i < root.current ? Theme.text-muted : Theme.text-secondary);
                     animate color { duration: 250ms; }
+                }
+                // Karaoke: the sung words drawn over the line in the accent colour.
+                if i == root.current && root.sung != "": Text {
+                    x: 0;
+                    width: parent.width;
+                    text: root.sung;
+                    font-size: 26px;
+                    font-weight: 700;
+                    overflow: elide;
+                    color: Theme.accent;
                 }
                 TouchArea {
                     clicked => { root.line-clicked(i); }
@@ -330,13 +345,13 @@ component LyricsView inherits Rectangle {
         alignment: center;
         spacing: 8px;
         Text {
-            text: root.has-track ? "No lyrics for this song" : "Nothing playing";
+            text: !root.has-track ? "Nothing playing" : (root.status != "" ? root.status : "No lyrics for this song");
             font-size: 22px;
             font-weight: 700;
             color: Theme.text-primary;
             horizontal-alignment: center;
         }
-        if root.has-track: Text {
+        if root.has-track && root.status == "": Text {
             text: "Put an .lrc file with the same name next to the song, and Waves shows it in time with the music.";
             color: Theme.text-secondary;
             horizontal-alignment: center;
@@ -413,6 +428,9 @@ export component AppWindow inherits Window {
     in property <string> song-video;
     in property <bool> watching-video;
     in property <string> current-lyric;
+    in property <string> lyrics-status;
+    in property <string> current-sung;
+    in-out property <bool> online-lyrics: true;
     in property <bool> video-busy;
     in-out property <bool> link-open;
     in property <string> ytdlp-status;
@@ -485,6 +503,8 @@ export component AppWindow inherits Window {
     callback eq-preamp-changed(float);
     callback audio-device-chosen(int);
     callback media-key(string);
+    callback lyrics-ready-internal();
+    callback online-lyrics-toggled(bool);
     callback options-opened();
     callback rate-chosen(float);
     callback audio-track-chosen(int);
@@ -862,6 +882,8 @@ export component AppWindow inherits Window {
                             lines: root.lyrics;
                             current: root.current-line;
                             plain: root.plain-lyrics;
+                            status: root.lyrics-status;
+                            sung: root.current-sung;
                             has-track: root.has-track;
                             line-clicked(i) => { root.lyric-clicked(i); }
                         }
@@ -1008,6 +1030,19 @@ export component AppWindow inherits Window {
                                 Text { text: label; color: Theme.text-secondary; font-size: 11px; horizontal-alignment: center; }
                             }
                         }
+                    }
+
+                    Text { text: "Lyrics"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }
+                    CheckBox {
+                        text: "Find lyrics online (LRCLIB) when a song has no .lrc file";
+                        checked <=> root.online-lyrics;
+                        toggled => { root.online-lyrics-toggled(self.checked); }
+                    }
+                    Text {
+                        text: "Waves sends only the song's title, artist, album and length to lrclib.net, and keeps what it finds on this computer. Your own .lrc files always come first.";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
                     }
 
                     Text { text: "Videos from YouTube"; font-size: 20px; font-weight: 700; color: Theme.text-primary; }

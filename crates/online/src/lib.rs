@@ -2,6 +2,8 @@
 //! build) turns a YouTube page or search into direct stream addresses, which
 //! the playback engine then plays. Nothing here touches the UI.
 
+pub mod lrclib;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -4,5 +4,5 @@
 mod parser;
 mod sync;
 
-pub use parser::{decode, parse, LyricLine, Lyrics};
+pub use parser::{decode, parse, LyricLine, LyricWord, Lyrics};
 pub use sync::{find_sidecar, LyricsSync};

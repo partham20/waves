@@ -73,6 +73,9 @@ struct App {
     settings_dirty: Option<Instant>,
     media: Option<media_keys::MediaKeys>,
     audio_tracks: Vec<TrackInfo>,
+    online_lyrics: bool,
+    /// Online lyrics found on a worker thread: (song, text or None).
+    lyrics_slot: Arc<Mutex<Option<(PathBuf, Option<String>)>>>,
     subtitle_tracks: Vec<TrackInfo>,
     search: String,
     queue: Queue,
@@ -308,6 +311,74 @@ impl App {
             _ => {}
         }
         self.pending_add = None;
+    }
+
+    /// Lyrics for a song without an .lrc file: from the cache of earlier
+    /// online finds, or looked up on LRCLIB in the background.
+    fn cached_or_fetch_lyrics(&mut self, ui: &AppWindow, track: &Track) -> LyricsSync {
+        if is_web_link(&path_key(&track.path)) || track.is_video || track.title.is_empty() {
+            return LyricsSync::default();
+        }
+        let found = waves_library::lyrics_cache_path(&self.paths.lyrics, &track.path, true);
+        if let Some(l) = std::fs::read_to_string(&found).ok().and_then(|t| LyricsSync::from_text(&t)) {
+            return l;
+        }
+        let none = waves_library::lyrics_cache_path(&self.paths.lyrics, &track.path, false);
+        // Look again a week after finding nothing: LRCLIB keeps growing.
+        let recently_missing = std::fs::metadata(&none)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(7 * 24 * 3600));
+        if !self.online_lyrics || recently_missing {
+            return LyricsSync::default();
+        }
+        ui.set_lyrics_status("Looking for lyrics online…".into());
+        let slot = self.lyrics_slot.clone();
+        let weak = ui.as_weak();
+        let (artist, title, album, dur, song) =
+            (track.display_artist(), track.title.clone(), track.album.clone(), track.duration_ms, track.path.clone());
+        std::thread::spawn(move || {
+            let text = match waves_online::lrclib::find(&artist, &title, &album, dur) {
+                Ok(Some(l)) => {
+                    let text = l.text().map(str::to_string);
+                    if let Some(t) = &text {
+                        let _ = std::fs::write(&found, t);
+                    }
+                    text
+                }
+                Ok(None) => {
+                    let _ = std::fs::write(&none, b"");
+                    None
+                }
+                Err(_) => None, // offline: try again next time
+            };
+            *slot.lock().unwrap() = Some((song, text));
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_lyrics_ready_internal();
+                }
+            });
+        });
+        LyricsSync::default()
+    }
+
+    fn lyrics_ready(&mut self, ui: &AppWindow) {
+        let Some((song, text)) = self.lyrics_slot.lock().unwrap().take() else { return };
+        if self.queue.current().map(|t| &t.path) != Some(&song) {
+            return;
+        }
+        ui.set_lyrics_status(SharedString::new());
+        if let Some(l) = text.as_deref().and_then(LyricsSync::from_text) {
+            self.lyrics = l;
+            self.show_lyrics(ui);
+        }
+    }
+
+    fn show_lyrics(&self, ui: &AppWindow) {
+        let rows: Vec<LyricRow> = self.lyrics.lyrics.lines.iter().map(|l| LyricRow { text: l.text.clone().into() }).collect();
+        ui.set_lyrics(ModelRc::new(VecModel::from(rows)));
+        ui.set_plain_lyrics(self.lyrics.plain.clone().unwrap_or_default().into());
+        ui.set_current_line(-1);
+        ui.set_current_lyric(SharedString::new());
     }
 
     fn tint(&mut self, cover: Option<&Path>) -> slint::Color {
@@ -594,12 +665,12 @@ impl App {
             m.set_track(&track.display_title(), &track.display_artist(), &track.album, track.cover.as_deref(), track.duration_ms);
         }
 
-        self.lyrics = LyricsSync::load_sidecar(&track.path).unwrap_or_default();
-        let rows: Vec<LyricRow> = self.lyrics.lyrics.lines.iter().map(|l| LyricRow { text: l.text.clone().into() }).collect();
-        ui.set_lyrics(ModelRc::new(VecModel::from(rows)));
-        ui.set_plain_lyrics(self.lyrics.plain.clone().unwrap_or_default().into());
-        ui.set_current_line(-1);
-        ui.set_current_lyric(SharedString::new());
+        ui.set_lyrics_status(SharedString::new());
+        self.lyrics = match LyricsSync::load_sidecar(&track.path) {
+            Some(l) => l,
+            None => self.cached_or_fetch_lyrics(ui, &track),
+        };
+        self.show_lyrics(ui);
 
         self.songs.set_playing(Some(&track.path));
         self.detail.set_playing(Some(&track.path));
@@ -639,6 +710,7 @@ impl App {
             ("repeat", repeat.to_string()),
             ("equalizer", eq),
             ("audio_device", self.device.clone()),
+            ("online_lyrics", (self.online_lyrics as u8).to_string()),
         ];
         let _ = self.lib.transaction(|lib| {
             for (k, v) in &pairs {
@@ -650,7 +722,7 @@ impl App {
 
     /// Restores volume, shuffle, repeat, equalizer and output from last time.
     fn load_settings(&mut self, ui: &AppWindow) {
-        let saved: HashMap<&str, String> = ["volume", "shuffle", "repeat", "equalizer", "audio_device"]
+        let saved: HashMap<&str, String> = ["volume", "shuffle", "repeat", "equalizer", "audio_device", "online_lyrics"]
             .into_iter()
             .filter_map(|k| self.lib.setting(k).ok().flatten().map(|v| (k, v)))
             .collect();
@@ -697,6 +769,8 @@ impl App {
         self.show_eq(ui);
         self.apply_eq();
 
+        self.online_lyrics = get("online_lyrics").as_deref() != Some("0");
+        ui.set_online_lyrics(self.online_lyrics);
         self.device = get("audio_device").unwrap_or_default();
         self.refresh_devices(ui);
     }
@@ -839,6 +913,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_dirty: None,
         media: None,
         audio_tracks: Vec::new(),
+        online_lyrics: true,
+        lyrics_slot: Arc::default(),
         subtitle_tracks: Vec::new(),
         search: String::new(),
         queue: Queue::default(),
@@ -1137,6 +1213,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => a.toast(&ui, e.to_string()),
                 }
             }
+        }
+    });
+    ui.on_lyrics_ready_internal(with_app!(ui, a, { a.lyrics_ready(&ui); }));
+    ui.on_online_lyrics_toggled({
+        let app = app.clone();
+        move |on| {
+            let mut a = app.borrow_mut();
+            a.online_lyrics = on;
+            a.mark_settings();
         }
     });
     ui.on_media_key({
@@ -1450,6 +1535,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_current_line(changed.map(|i| i as i32).unwrap_or(-1));
                 let text = changed.and_then(|i| a.lyrics.lyrics.lines.get(i)).map(|l| l.text.trim().to_string()).unwrap_or_default();
                 ui.set_current_lyric(if text == "♪" { String::new() } else { text }.into());
+            }
+            // Recompute after the line moved, so a new line starts unsung.
+            let sung = a.lyrics.sung(pos).unwrap_or_default();
+            if ui.get_current_sung().as_str() != sung {
+                ui.set_current_sung(sung.into());
             }
             // Go on to the next song when one ends (or can't be played).
             if state != a.last_state {
