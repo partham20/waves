@@ -11,8 +11,13 @@ namespace Waves {
 TrackModel::TrackModel(QObject *parent)
     : QAbstractListModel(parent)
 {
-    if (Library *lib = Library::instance())
+    if (Library *lib = Library::instance()) {
         connect(lib, &Library::contentChanged, this, &TrackModel::reload);
+        connect(lib, &Library::playlistContentChanged, this, [this](int id) {
+            if (id == m_playlistId)
+                reload();
+        });
+    }
     scheduleReload();
 }
 
@@ -40,6 +45,7 @@ QVariant TrackModel::data(const QModelIndex &index, int role) const
     case DurationRole: return t.durationMs;
     case DurationTextRole: return formatDuration(t.durationMs);
     case CoverUrlRole: return t.coverUrl();
+    case PlaylistPositionRole: return index.row() < m_positions.size() ? m_positions.at(index.row()) : -1;
     }
     return {};
 }
@@ -59,6 +65,7 @@ QHash<int, QByteArray> TrackModel::roleNames() const
         {DurationRole, "duration"},
         {DurationTextRole, "durationText"},
         {CoverUrlRole, "coverUrl"},
+        {PlaylistPositionRole, "playlistPosition"},
     };
 }
 
@@ -76,6 +83,24 @@ WAVES_SETTER(setAlbum, m_album)
 WAVES_SETTER(setAlbumArtist, m_albumArtist)
 WAVES_SETTER(setSearch, m_search)
 #undef WAVES_SETTER
+
+void TrackModel::setPlaylistId(int id)
+{
+    if (m_playlistId == id)
+        return;
+    m_playlistId = id;
+    emit filterChanged();
+    scheduleReload();
+}
+
+void TrackModel::setLimit(int limit)
+{
+    if (m_limit == limit)
+        return;
+    m_limit = limit;
+    emit filterChanged();
+    scheduleReload();
+}
 
 void TrackModel::setSort(SortOrder v)
 {
@@ -123,6 +148,11 @@ void TrackModel::reload()
 
     QString sql = QStringLiteral("SELECT * FROM tracks WHERE 1=1");
     QVariantList binds;
+    if (m_playlistId >= 0) {
+        sql = QStringLiteral("SELECT t.*, pi.position AS playlist_position FROM playlist_items pi"
+                             " JOIN tracks t ON t.path = pi.path WHERE pi.playlist_id = ?");
+        binds << m_playlistId;
+    }
     if (!m_artist.isEmpty()) {
         sql += QStringLiteral(" AND (album_artist = ? COLLATE NOCASE OR artist = ? COLLATE NOCASE"
                               " OR artist LIKE ? ESCAPE '\\')");
@@ -148,7 +178,9 @@ void TrackModel::reload()
         }
     }
 
-    if (!m_album.isEmpty()) {
+    if (m_playlistId >= 0) {
+        sql += QStringLiteral(" ORDER BY pi.position");
+    } else if (!m_album.isEmpty()) {
         sql += QStringLiteral(" ORDER BY disc_no, track_no, title COLLATE NOCASE");
     } else {
         switch (m_sort) {
@@ -159,19 +191,27 @@ void TrackModel::reload()
         }
     }
 
+    if (m_limit > 0)
+        sql += QStringLiteral(" LIMIT %1").arg(m_limit);
+
     QList<Track> tracks;
+    QList<int> positions;
     QSqlQuery q(lib->database());
     q.setForwardOnly(true);
     q.prepare(sql);
     for (const QVariant &b : std::as_const(binds))
         q.addBindValue(b);
     if (q.exec()) {
-        while (q.next())
+        while (q.next()) {
             tracks.append(trackFromQuery(q));
+            if (m_playlistId >= 0)
+                positions.append(q.value(QStringLiteral("playlist_position")).toInt());
+        }
     }
 
     beginResetModel();
     m_tracks = std::move(tracks);
+    m_positions = std::move(positions);
     endResetModel();
     emit countChanged();
 }

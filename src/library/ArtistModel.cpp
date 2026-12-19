@@ -41,6 +41,15 @@ QHash<int, QByteArray> ArtistModel::roleNames() const
     return {{NameRole, "name"}, {TrackCountRole, "trackCount"}, {AlbumCountRole, "albumCount"}, {CoverUrlRole, "coverUrl"}};
 }
 
+void ArtistModel::setSearch(const QString &search)
+{
+    if (m_search == search)
+        return;
+    m_search = search;
+    emit searchChanged();
+    QTimer::singleShot(0, this, &ArtistModel::reload);
+}
+
 void ArtistModel::reload()
 {
     Library *lib = Library::instance();
@@ -50,11 +59,13 @@ void ArtistModel::reload()
     QList<Artist> artists;
     QSqlQuery q(lib->database());
     q.setForwardOnly(true);
-    if (q.exec(QStringLiteral(
-            "SELECT (CASE WHEN album_artist <> '' THEN album_artist ELSE artist END) AS name,"
-            " COUNT(*), COUNT(DISTINCT album), MAX(cover)"
-            " FROM tracks GROUP BY name COLLATE NOCASE HAVING name <> ''"
-            " ORDER BY name COLLATE NOCASE"))) {
+    q.prepare(QStringLiteral(
+        "SELECT (CASE WHEN album_artist <> '' THEN album_artist ELSE artist END) AS name,"
+        " COUNT(*), COUNT(DISTINCT album), MAX(cover)"
+        " FROM tracks GROUP BY name COLLATE NOCASE HAVING name <> '' AND name LIKE ?"
+        " ORDER BY name COLLATE NOCASE"));
+    q.addBindValue(QLatin1Char('%') + m_search.trimmed() + QLatin1Char('%'));
+    if (q.exec()) {
         while (q.next()) {
             const QString cover = q.value(3).toString();
             artists.append({q.value(0).toString(), q.value(1).toInt(), q.value(2).toInt(),

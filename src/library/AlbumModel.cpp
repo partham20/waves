@@ -81,6 +81,15 @@ void AlbumModel::scheduleReload()
     });
 }
 
+void AlbumModel::setSearch(const QString &search)
+{
+    if (m_search == search)
+        return;
+    m_search = search;
+    emit searchChanged();
+    QTimer::singleShot(0, this, &AlbumModel::reload);
+}
+
 void AlbumModel::reload()
 {
     Library *lib = Library::instance();
@@ -95,6 +104,11 @@ void AlbumModel::reload()
     if (!m_artist.isEmpty()) {
         sql += QStringLiteral(" AND (album_artist = ? COLLATE NOCASE OR artist = ? COLLATE NOCASE)");
         binds << m_artist << m_artist;
+    }
+    if (!m_search.trimmed().isEmpty()) {
+        sql += QStringLiteral(" AND (album LIKE ? OR album_artist LIKE ? OR artist LIKE ?)");
+        const QString like = QLatin1Char('%') + m_search.trimmed() + QLatin1Char('%');
+        binds << like << like << like;
     }
     sql += QStringLiteral(" GROUP BY album COLLATE NOCASE, aa COLLATE NOCASE");
     sql += m_recentFirst ? QStringLiteral(" ORDER BY added DESC") : QStringLiteral(" ORDER BY album COLLATE NOCASE");

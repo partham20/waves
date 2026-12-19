@@ -14,6 +14,7 @@ class AlbumModel : public QAbstractListModel
     Q_PROPERTY(bool recentFirst READ recentFirst WRITE setRecentFirst NOTIFY artistChanged)
     Q_PROPERTY(int limit READ limit WRITE setLimit NOTIFY artistChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY searchChanged)
 
 public:
     enum Roles { AlbumRole = Qt::UserRole + 1, AlbumArtistRole, YearRole, CoverUrlRole, TrackCountRole };
@@ -41,14 +42,19 @@ public:
     void setLimit(int v);
     int count() const { return int(m_albums.size()); }
 
+    QString search() const { return m_search; }
+    void setSearch(const QString &search);
+
 public slots:
     void reload();
 
 signals:
     void artistChanged();
     void countChanged();
+    void searchChanged();
 
 private:
+    QString m_search;
     void scheduleReload();
 
     QList<Album> m_albums;

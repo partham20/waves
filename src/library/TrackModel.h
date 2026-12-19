@@ -16,6 +16,8 @@ class TrackModel : public QAbstractListModel
     Q_PROPERTY(QString album READ album WRITE setAlbum NOTIFY filterChanged)
     Q_PROPERTY(QString albumArtist READ albumArtist WRITE setAlbumArtist NOTIFY filterChanged)
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY filterChanged)
+    Q_PROPERTY(int playlistId READ playlistId WRITE setPlaylistId NOTIFY filterChanged)
+    Q_PROPERTY(int limit READ limit WRITE setLimit NOTIFY filterChanged)
     Q_PROPERTY(SortOrder sort READ sort WRITE setSort NOTIFY filterChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(qint64 totalDurationMs READ totalDurationMs NOTIFY countChanged)
@@ -38,6 +40,7 @@ public:
         DurationRole,
         DurationTextRole,
         CoverUrlRole,
+        PlaylistPositionRole,
     };
 
     explicit TrackModel(QObject *parent = nullptr);
@@ -54,6 +57,10 @@ public:
     void setAlbumArtist(const QString &v);
     QString search() const { return m_search; }
     void setSearch(const QString &v);
+    int playlistId() const { return m_playlistId; }
+    void setPlaylistId(int id);
+    int limit() const { return m_limit; }
+    void setLimit(int limit);
     SortOrder sort() const { return m_sort; }
     void setSort(SortOrder v);
 
@@ -74,6 +81,9 @@ private:
     void scheduleReload();
 
     QList<Track> m_tracks;
+    QList<int> m_positions; // playlist positions, when showing a playlist
+    int m_playlistId = -1;
+    int m_limit = 0;
     QString m_artist;
     QString m_album;
     QString m_albumArtist;

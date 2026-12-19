@@ -11,6 +11,7 @@ class ArtistModel : public QAbstractListModel
 {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY searchChanged)
 
 public:
     enum Roles { NameRole = Qt::UserRole + 1, TrackCountRole, AlbumCountRole, CoverUrlRole };
@@ -30,13 +31,18 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return int(m_artists.size()); }
 
+    QString search() const { return m_search; }
+    void setSearch(const QString &search);
+
 public slots:
     void reload();
 
 signals:
     void countChanged();
+    void searchChanged();
 
 private:
+    QString m_search;
     QList<Artist> m_artists;
 };
 

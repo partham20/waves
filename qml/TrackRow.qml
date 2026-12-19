@@ -16,6 +16,7 @@ ItemDelegate {
     required property string path
     required property int trackNumber
     required property url coverUrl
+    required property int playlistPosition   // -1 unless the list is a playlist
 
     property var trackModel
     property bool showCover: true
@@ -24,6 +25,7 @@ ItemDelegate {
 
     signal openAlbum(string album, string albumArtist)
     signal openArtist(string artist)
+    signal removeFromPlaylist()
 
     readonly property bool isCurrent: Player.hasTrack && Player.path === path
 
@@ -49,6 +51,13 @@ ItemDelegate {
         MenuItem { text: qsTr("Play"); onTriggered: Player.playFromModel(row.trackModel, row.index) }
         MenuItem { text: qsTr("Play next"); onTriggered: Player.queueNextFromModel(row.trackModel, row.index) }
         MenuItem { text: qsTr("Add to queue"); onTriggered: Player.appendFromModel(row.trackModel, row.index) }
+        AddToPlaylistMenu { trackModel: row.trackModel; row: row.index }
+        MenuItem {
+            text: qsTr("Remove from this playlist")
+            visible: row.playlistPosition >= 0
+            height: visible ? implicitHeight : 0
+            onTriggered: row.removeFromPlaylist()
+        }
         MenuSeparator {}
         MenuItem {
             text: qsTr("Go to album")

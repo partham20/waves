@@ -22,6 +22,9 @@ const libvlc_event_type_t kEvents[] = {
     libvlc_MediaPlayerEndReached,
     libvlc_MediaPlayerEncounteredError,
     libvlc_MediaPlayerLengthChanged,
+    libvlc_MediaPlayerESAdded,
+    libvlc_MediaPlayerESDeleted,
+    libvlc_MediaPlayerESSelected,
 };
 
 libvlc_media_t *mediaForPath(libvlc_instance_t *vlc, const QString &path)
@@ -56,6 +59,12 @@ PlayerEngine::PlayerEngine(QObject *parent)
     libvlc_set_app_id(m_vlc, "org.waves.Waves", WAVES_VERSION, "waves");
 
     m_player = libvlc_media_player_new(m_vlc);
+
+    // Draw video inside our own window instead of letting libVLC open one.
+    libvlc_video_set_callbacks(m_player, &VideoFrameSource::lock, &VideoFrameSource::unlock,
+                               &VideoFrameSource::display, &m_video);
+    libvlc_video_set_format_callbacks(m_player, &VideoFrameSource::format, &VideoFrameSource::cleanup);
+    connect(&m_video, &VideoFrameSource::hasVideoChanged, this, &PlayerEngine::hasVideoChanged);
     libvlc_event_manager_t *em = libvlc_media_player_event_manager(m_player);
     for (libvlc_event_type_t type : kEvents)
         libvlc_event_attach(em, type, &PlayerEngine::handleEvent, this);
@@ -125,6 +134,11 @@ void PlayerEngine::handleEvent(const libvlc_event_t *event, void *opaque)
                 if (n >= 0 && n != self->m_queue.currentIndex())
                     self->startIndex(n);
             }
+            break;
+        case libvlc_MediaPlayerESAdded:
+        case libvlc_MediaPlayerESDeleted:
+        case libvlc_MediaPlayerESSelected:
+            emit self->tracksChanged();
             break;
         case libvlc_MediaPlayerLengthChanged:
             if (length > 0 && length != self->m_duration) {
@@ -300,6 +314,9 @@ void PlayerEngine::startIndex(int index)
 
     libvlc_media_player_play(m_player);
     applyVolume();
+    if (!qFuzzyCompare(m_rate, 1.0))
+        libvlc_media_player_set_rate(m_player, float(m_rate));
+    emit tracksChanged();
 }
 
 void PlayerEngine::togglePlayPause()
@@ -464,6 +481,103 @@ void PlayerEngine::setRepeat(RepeatMode r)
 void PlayerEngine::cycleRepeat()
 {
     setRepeat(RepeatMode((int(m_repeat) + 1) % 3));
+}
+
+void PlayerEngine::setRate(qreal rate)
+{
+    rate = std::clamp(rate, 0.25, 4.0);
+    if (qFuzzyCompare(rate, m_rate))
+        return;
+    m_rate = rate;
+    if (m_player)
+        libvlc_media_player_set_rate(m_player, float(rate));
+    emit rateChanged();
+}
+
+#if !WAVES_LIBVLC_4
+namespace {
+QVariantList describe(libvlc_track_description_t *list, bool keepDisable)
+{
+    QVariantList result;
+    for (auto *t = list; t; t = t->p_next) {
+        if (t->i_id < 0 && !keepDisable)
+            continue;
+        const QString name = t->i_id < 0 ? PlayerEngine::tr("Off") : QString::fromUtf8(t->psz_name ? t->psz_name : "");
+        result.append(QVariantMap{{QStringLiteral("id"), t->i_id}, {QStringLiteral("name"), name}});
+    }
+    libvlc_track_description_list_release(list);
+    return result;
+}
+} // namespace
+#endif
+
+QVariantList PlayerEngine::audioTracks() const
+{
+#if WAVES_LIBVLC_4
+    return {}; // TODO: libvlc_media_player_get_tracklist when moving to libVLC 4
+#else
+    return m_player ? describe(libvlc_audio_get_track_description(m_player), false) : QVariantList();
+#endif
+}
+
+QVariantList PlayerEngine::subtitleTracks() const
+{
+#if WAVES_LIBVLC_4
+    return {};
+#else
+    if (!m_player)
+        return {};
+    QVariantList list = describe(libvlc_video_get_spu_description(m_player), true);
+    if (list.isEmpty())
+        list.append(QVariantMap{{QStringLiteral("id"), -1}, {QStringLiteral("name"), tr("Off")}});
+    return list;
+#endif
+}
+
+int PlayerEngine::audioTrack() const
+{
+#if WAVES_LIBVLC_4
+    return -1;
+#else
+    return m_player ? libvlc_audio_get_track(m_player) : -1;
+#endif
+}
+
+void PlayerEngine::setAudioTrack(int id)
+{
+#if !WAVES_LIBVLC_4
+    if (m_player && libvlc_audio_set_track(m_player, id) == 0)
+        emit tracksChanged();
+#else
+    Q_UNUSED(id);
+#endif
+}
+
+int PlayerEngine::subtitleTrack() const
+{
+#if WAVES_LIBVLC_4
+    return -1;
+#else
+    return m_player ? libvlc_video_get_spu(m_player) : -1;
+#endif
+}
+
+void PlayerEngine::setSubtitleTrack(int id)
+{
+#if !WAVES_LIBVLC_4
+    if (m_player && libvlc_video_set_spu(m_player, id) == 0)
+        emit tracksChanged();
+#else
+    Q_UNUSED(id);
+#endif
+}
+
+void PlayerEngine::addSubtitleFile(const QUrl &url)
+{
+    if (!m_player || !url.isValid())
+        return;
+    const QByteArray uri = url.toEncoded();
+    libvlc_media_player_add_slave(m_player, libvlc_media_slave_type_subtitle, uri.constData(), true);
 }
 
 } // namespace Waves

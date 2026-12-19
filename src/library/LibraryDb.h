@@ -30,6 +30,10 @@ public:
     QHash<QString, qint64> pathModifiedTimes();
     bool upsert(const Track &track);
     bool removePaths(const QList<QString> &paths);
+    QHash<QString, qint64> videoModifiedTimes();
+    bool upsertVideo(const QString &path, qint64 mtime, const QString &title, const QString &folder,
+                     qint64 sizeBytes, qint64 durationMs);
+    bool removeVideoPaths(const QList<QString> &paths);
     bool begin();
     bool commit();
 

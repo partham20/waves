@@ -81,7 +81,9 @@ void Scanner::scan(const QStringList &folders)
     }
 
     const QHash<QString, qint64> known = db.pathModifiedTimes();
+    const QHash<QString, qint64> knownVideos = db.videoModifiedTimes();
     QSet<QString> seen;
+    QSet<QString> seenVideos;
     int filesSeen = 0;
     int added = 0;
     int updated = 0;
@@ -92,6 +94,17 @@ void Scanner::scan(const QStringList &folders)
                         QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
         while (it.hasNext() && !m_cancel) {
             const QString path = QFileInfo(it.next()).absoluteFilePath();
+            if (TagReader::isVideoFile(path)) {
+                seenVideos.insert(path);
+                const QFileInfo info = it.fileInfo();
+                const qint64 mtime = info.lastModified().toSecsSinceEpoch();
+                if (knownVideos.value(path, -1) != mtime) {
+                    db.upsertVideo(path, mtime, info.completeBaseName(), info.dir().dirName(), info.size(),
+                                   TagReader::readDurationMs(path));
+                    ++added;
+                }
+                continue;
+            }
             if (!TagReader::isAudioFile(path))
                 continue;
             ++filesSeen;
@@ -130,6 +143,14 @@ void Scanner::scan(const QStringList &folders)
                 gone.append(it.key());
         }
         db.removePaths(gone);
+
+        QList<QString> goneVideos;
+        for (auto it = knownVideos.cbegin(); it != knownVideos.cend(); ++it) {
+            if (!seenVideos.contains(it.key()) && !isUnder(it.key(), unavailable))
+                goneVideos.append(it.key());
+        }
+        db.removeVideoPaths(goneVideos);
+        gone.append(goneVideos);
     }
     db.commit();
 

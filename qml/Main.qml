@@ -34,9 +34,23 @@ ApplicationWindow {
     property string section: "home"
     property bool nowPlayingOpen: false
     property bool queueOpen: false
+    property bool videoHidden: false     // user went back to the library while a video plays
+    property int currentPlaylist: -1
+    readonly property bool showVideo: Player.hasVideo && !videoHidden
+    readonly property bool isFullScreen: window.visibility === Window.FullScreen
+
+    function toggleFullscreen() {
+        if (isFullScreen)
+            window.showNormal()
+        else
+            window.showFullScreen()
+    }
 
     function navigate(s) {
         nowPlayingOpen = false
+        if (Player.hasVideo)
+            videoHidden = true
+        currentPlaylist = -1
         section = s
         pages.clear()
         pages.push(sectionComponent(s))
@@ -47,6 +61,9 @@ ApplicationWindow {
             return emptyPage
         switch (s) {
         case "songs": return songsPage
+        case "search": return searchPage
+        case "videos": return videosPage
+        case "playlists": return playlistsPage
         case "albums": return albumsPage
         case "artists": return artistsPage
         case "settings": return settingsPage
@@ -59,9 +76,34 @@ ApplicationWindow {
         pages.push(albumPage, { album: album, albumArtist: albumArtist })
     }
 
+    function openPlaylist(id) {
+        nowPlayingOpen = false
+        if (Player.hasVideo)
+            videoHidden = true
+        section = "playlists"
+        currentPlaylist = id
+        pages.clear()
+        pages.push(playlistsPage)
+        pages.push(playlistPage, { playlistId: id })
+    }
+
     function openArtist(artist) {
         nowPlayingOpen = false
         pages.push(artistPage, { artist: artist })
+    }
+
+    FileDialog {
+        id: openDialog
+        title: qsTr("Open media")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [qsTr("Media files (*.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wav *.wma *.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v *.mpg *.ts)"), qsTr("All files (*)")]
+        onAccepted: Player.openFiles(selectedFiles)
+    }
+
+    // A new video brings the video view back up.
+    Connections {
+        target: Player
+        function onHasVideoChanged() { if (Player.hasVideo) window.videoHidden = false; else if (window.isFullScreen) window.showNormal() }
     }
 
     FolderDialog {
@@ -79,8 +121,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Up"; onActivated: Player.volume = Player.volume + 5 }
     Shortcut { sequence: "Ctrl+Down"; onActivated: Player.volume = Player.volume - 5 }
     Shortcut { sequence: "Ctrl+L"; onActivated: window.nowPlayingOpen = !window.nowPlayingOpen }
-    Shortcut { sequence: "Ctrl+F"; onActivated: { window.navigate("songs"); Qt.callLater(() => pages.currentItem && pages.currentItem.focusSearch && pages.currentItem.focusSearch()) } }
+    Shortcut { sequence: "Ctrl+F"; onActivated: window.navigate("search") }
     Shortcut { sequence: "Escape"; enabled: window.nowPlayingOpen; onActivated: window.nowPlayingOpen = false }
+    Shortcut { sequence: "Ctrl+O"; onActivated: openDialog.open() }
+    Shortcut { sequence: "F11"; onActivated: window.toggleFullscreen() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -93,8 +137,12 @@ ApplicationWindow {
 
             Sidebar {
                 Layout.fillHeight: true
+                visible: !(window.isFullScreen && window.showVideo)
                 section: window.section
+                currentPlaylist: window.currentPlaylist
                 onNavigate: (s) => window.navigate(s)
+                onOpenPlaylist: (id) => window.openPlaylist(id)
+                onOpenFiles: openDialog.open()
             }
 
             Item {
@@ -115,6 +163,19 @@ ApplicationWindow {
 
                 Loader {
                     anchors.fill: parent
+                    active: window.showVideo
+                    visible: active
+                    z: 6
+                    sourceComponent: VideoView {
+                        fullscreen: window.isFullScreen
+                        onToggleFullscreen: window.toggleFullscreen()
+                        onClose: { if (window.isFullScreen) window.showNormal(); window.videoHidden = true }
+                        Component.onCompleted: forceActiveFocus()
+                    }
+                }
+
+                Loader {
+                    anchors.fill: parent
                     active: window.nowPlayingOpen
                     visible: active
                     z: 5
@@ -128,16 +189,23 @@ ApplicationWindow {
 
             QueueView {
                 Layout.fillHeight: true
-                visible: window.queueOpen
+                visible: window.queueOpen && !window.isFullScreen
                 onClose: window.queueOpen = false
             }
         }
 
         PlayerBar {
             Layout.fillWidth: true
+            visible: !(window.isFullScreen && window.showVideo)
             nowPlayingOpen: window.nowPlayingOpen
             queueOpen: window.queueOpen
-            onToggleNowPlaying: window.nowPlayingOpen = !window.nowPlayingOpen
+            onToggleNowPlaying: {
+                if (Player.hasVideo) {
+                    window.videoHidden = !window.videoHidden
+                    return
+                }
+                window.nowPlayingOpen = !window.nowPlayingOpen
+            }
             onToggleQueue: window.queueOpen = !window.queueOpen
         }
     }
@@ -145,6 +213,8 @@ ApplicationWindow {
     Component.onCompleted: {
         if (startView === "nowplaying")
             nowPlayingOpen = true
+        else if (startView.startsWith("playlist:"))
+            openPlaylist(parseInt(startView.substring(9)))
         else if (startView.length)
             navigate(startView)
     }
@@ -189,6 +259,17 @@ ApplicationWindow {
     Component { id: emptyPage; EmptyLibrary { objectName: "empty"; onAddFolder: folderDialog.open() } }
     Component { id: homePage; HomeView { onOpenAlbum: (a, aa) => window.openAlbum(a, aa) } }
     Component { id: songsPage; SongsView { onOpenAlbum: (a, aa) => window.openAlbum(a, aa); onOpenArtist: (a) => window.openArtist(a) } }
+    Component { id: searchPage; SearchView { onOpenAlbum: (a, aa) => window.openAlbum(a, aa); onOpenArtist: (a) => window.openArtist(a) } }
+    Component { id: videosPage; VideosView {} }
+    Component { id: playlistsPage; PlaylistsView { onOpenPlaylist: (id) => window.openPlaylist(id) } }
+    Component {
+        id: playlistPage
+        PlaylistPage {
+            onBack: { window.currentPlaylist = -1; pages.pop() }
+            onOpenAlbum: (a, aa) => window.openAlbum(a, aa)
+            onOpenArtist: (a) => window.openArtist(a)
+        }
+    }
     Component { id: albumsPage; AlbumsView { onOpenAlbum: (a, aa) => window.openAlbum(a, aa) } }
     Component { id: artistsPage; ArtistsView { onOpenArtist: (a) => window.openArtist(a) } }
     Component { id: settingsPage; SettingsView { onAddFolder: folderDialog.open() } }

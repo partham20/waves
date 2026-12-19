@@ -8,6 +8,7 @@
 
 #include "library/Track.h"
 #include "player/QueueModel.h"
+#include "player/VideoFrameSource.h"
 
 struct libvlc_instance_t;
 struct libvlc_media_player_t;
@@ -41,6 +42,13 @@ class PlayerEngine : public QObject
     Q_PROPERTY(QueueModel *queue READ queue CONSTANT)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorChanged)
     Q_PROPERTY(QString libvlcVersion READ libvlcVersion CONSTANT)
+    Q_PROPERTY(QObject *video READ video CONSTANT)
+    Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY hasVideoChanged)
+    Q_PROPERTY(qreal rate READ rate WRITE setRate NOTIFY rateChanged)
+    Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY tracksChanged)
+    Q_PROPERTY(QVariantList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
+    Q_PROPERTY(int audioTrack READ audioTrack WRITE setAudioTrack NOTIFY tracksChanged)
+    Q_PROPERTY(int subtitleTrack READ subtitleTrack WRITE setSubtitleTrack NOTIFY tracksChanged)
 
 public:
     enum State { Stopped, Opening, Playing, Paused, Error };
@@ -76,6 +84,20 @@ public:
     QString errorString() const { return m_error; }
     QString libvlcVersion() const;
 
+    QObject *video() { return &m_video; }
+    bool hasVideo() const { return m_video.hasVideo(); }
+    qreal rate() const { return m_rate; }
+    void setRate(qreal rate);
+
+    // Each entry: { id, name }. Subtitles include { id: -1, name: "Off" }.
+    QVariantList audioTracks() const;
+    QVariantList subtitleTracks() const;
+    int audioTrack() const;
+    void setAudioTrack(int id);
+    int subtitleTrack() const;
+    void setSubtitleTrack(int id);
+    Q_INVOKABLE void addSubtitleFile(const QUrl &url);
+
     void playTracks(const QList<Track> &tracks, int startIndex);
 
     Q_INVOKABLE void playFromModel(QObject *trackModel, int row);
@@ -106,6 +128,9 @@ signals:
     void shuffleChanged();
     void repeatChanged();
     void errorChanged();
+    void hasVideoChanged();
+    void rateChanged();
+    void tracksChanged();
 
 private:
     static void handleEvent(const libvlc_event_t *event, void *opaque);
@@ -120,6 +145,8 @@ private:
     libvlc_instance_t *m_vlc = nullptr;
     libvlc_media_player_t *m_player = nullptr;
     QueueModel m_queue;
+    VideoFrameSource m_video;
+    qreal m_rate = 1.0;
     QList<int> m_history; // indexes played, for Previous in shuffle mode
     QTimer m_positionTimer;
     State m_state = Stopped;

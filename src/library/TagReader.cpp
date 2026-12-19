@@ -103,7 +103,7 @@ QByteArray coverFromFolder(const QString &path)
 
 QStringList TagReader::audioExtensions()
 {
-    return {QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("mp4"), QStringLiteral("aac"),
+    return {QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("aac"),
             QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("oga"), QStringLiteral("opus"),
             QStringLiteral("wav"), QStringLiteral("wma"), QStringLiteral("aiff"), QStringLiteral("aif"),
             QStringLiteral("ape"), QStringLiteral("wv"), QStringLiteral("mpc")};
@@ -113,6 +113,29 @@ bool TagReader::isAudioFile(const QString &path)
 {
     static const QStringList exts = audioExtensions();
     return exts.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
+}
+
+QStringList TagReader::videoExtensions()
+{
+    return {QStringLiteral("mp4"), QStringLiteral("mkv"), QStringLiteral("avi"), QStringLiteral("mov"),
+            QStringLiteral("webm"), QStringLiteral("wmv"), QStringLiteral("m4v"), QStringLiteral("mpg"),
+            QStringLiteral("mpeg"), QStringLiteral("ts"), QStringLiteral("m2ts"), QStringLiteral("flv"),
+            QStringLiteral("3gp"), QStringLiteral("ogv")};
+}
+
+bool TagReader::isVideoFile(const QString &path)
+{
+    static const QStringList exts = videoExtensions();
+    return exts.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
+}
+
+qint64 TagReader::readDurationMs(const QString &path)
+{
+    QByteArray storage;
+    TagLib::FileRef ref(toFileName(path, storage), true, TagLib::AudioProperties::Fast);
+    if (!ref.isNull() && ref.audioProperties())
+        return ref.audioProperties()->lengthInMilliseconds();
+    return 0;
 }
 
 Track TagReader::readTrack(const QString &path)

@@ -25,6 +25,11 @@ add_library(waves_core STATIC
     src/player/PlayerEngine.h
     src/player/QueueModel.cpp
     src/player/QueueModel.h
+    src/player/VideoFrameSource.cpp
+    src/player/VideoFrameSource.h
+    src/player/VideoItem.cpp
+    src/player/VideoItem.h
+    src/player/vlc.h
     src/library/Track.h
     src/library/TagReader.cpp
     src/library/TagReader.h
@@ -40,6 +45,8 @@ add_library(waves_core STATIC
     src/library/AlbumModel.h
     src/library/ArtistModel.cpp
     src/library/ArtistModel.h
+    src/library/PlaylistModel.cpp
+    src/library/PlaylistModel.h
     src/lyrics/LrcParser.cpp
     src/lyrics/LrcParser.h
     src/lyrics/LyricsModel.cpp
@@ -48,7 +55,7 @@ add_library(waves_core STATIC
 target_include_directories(waves_core PUBLIC src)
 target_compile_definitions(waves_core PUBLIC WAVES_VERSION="${PROJECT_VERSION}")
 target_link_libraries(waves_core PUBLIC
-    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Sql Qt6::Concurrent
+    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Sql Qt6::Concurrent
     LibVLC::LibVLC
     Waves::TagLib)
 
@@ -63,7 +70,8 @@ set(WAVES_QML_FILES
     Main.qml Theme.qml Sidebar.qml SidebarButton.qml IconButton.qml PlayerBar.qml SeekBar.qml
     CoverImage.qml HomeView.qml SongsView.qml TrackRow.qml AlbumsView.qml AlbumPage.qml
     ArtistsView.qml ArtistPage.qml NowPlayingView.qml LyricsView.qml QueueView.qml
-    SettingsView.qml EmptyLibrary.qml)
+    SettingsView.qml EmptyLibrary.qml VideoView.qml SubtitleDialog.qml PlaylistsView.qml
+    PlaylistPage.qml AddToPlaylistMenu.qml SearchView.qml VideosView.qml TextInputDialog.qml)
 list(TRANSFORM WAVES_QML_FILES PREPEND "qml/" OUTPUT_VARIABLE WAVES_QML_PATHS)
 # Serve the QML files from the module root, next to its qmldir.
 foreach(file IN LISTS WAVES_QML_FILES)
@@ -101,6 +109,10 @@ qt_add_qml_module(Waves
         resources/icons/search.svg
         resources/icons/folder.svg
         resources/icons/back.svg
+        resources/icons/playlist.svg
+        resources/icons/video.svg
+        resources/icons/plus.svg
+        resources/icons/open.svg
 )
 
 target_link_libraries(Waves PRIVATE waves_core Qt6::Quick Qt6::QuickControls2 Qt6::Svg)

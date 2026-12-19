@@ -11,7 +11,7 @@ import sys
 exe = sys.argv[1]
 bad = re.compile(r"(qrc:/\S+: (?!QML \w+: Binding loop).*)|ReferenceError|TypeError|is not a type|Cannot assign|module .* is not installed")
 failed = False
-for view in ["home", "songs", "albums", "artists", "settings", "nowplaying"]:
+for view in ["home", "search", "songs", "albums", "artists", "videos", "playlists", "settings", "nowplaying"]:
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", WAVES_SMOKE_TEST="1",
                WAVES_START_VIEW=view, QT_FORCE_STDERR_LOGGING="1")
     proc = subprocess.run([exe], env=env, capture_output=True, text=True, timeout=120)

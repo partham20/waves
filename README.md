@@ -2,7 +2,7 @@
 
 A music-first media player built on libVLC: your library by song, album and artist, a big now-playing view with synced lyrics from `.lrc` files, and VLC's playback engine underneath, so it plays what VLC plays.
 
-Status: milestone 1 in progress (library, playback, synced lyrics). Video, playlists and search come next.
+Status: milestones 1 and 2 (library, playback, synced lyrics, video, playlists, search). Polish and an installer come next.
 
 ## Features so far
 
@@ -10,9 +10,13 @@ Status: milestone 1 in progress (library, playback, synced lyrics). Video, playl
 - Songs, Albums and Artists views, album and artist pages.
 - Player bar with shuffle, repeat, seek and volume; play queue.
 - Now playing view with synced lyrics from `<song name>.lrc` next to the file, falling back to lyrics in the tags. Click a line to jump there.
-- Drag files onto the window, or "Open with Waves".
+- Video plays inside the Waves window: full screen (F11 or double-click), playback speed, audio and subtitle tracks, external subtitle files, fit or fill.
+- Videos view listing video files found in your folders.
+- Playlists: create, add songs from any list (right-click), reorder by removing and adding, rename, delete, import and export `.m3u8`.
+- Search across artists, albums, songs and videos (Ctrl+F).
+- Open files with Ctrl+O, drag them onto the window, or "Open with Waves".
 
-Keyboard: Space play/pause, Ctrl+Left/Right previous/next, Shift+Left/Right seek 10 s, Ctrl+Up/Down volume, Ctrl+L lyrics, Ctrl+F search.
+Keyboard: Space play/pause, Ctrl+Left/Right previous/next, Shift+Left/Right seek 10 s, Ctrl+Up/Down volume, Ctrl+L lyrics, Ctrl+F search, Ctrl+O open, F11 full screen.
 
 ## Building
 

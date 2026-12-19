@@ -11,9 +11,11 @@
 #include "library/AlbumModel.h"
 #include "library/ArtistModel.h"
 #include "library/Library.h"
+#include "library/PlaylistModel.h"
 #include "library/TrackModel.h"
 #include "lyrics/LyricsModel.h"
 #include "player/PlayerEngine.h"
+#include "player/VideoItem.h"
 
 using namespace Waves;
 
@@ -43,6 +45,9 @@ int main(int argc, char *argv[])
     qmlRegisterType<TrackModel>("Waves.Core", 1, 0, "TrackModel");
     qmlRegisterType<AlbumModel>("Waves.Core", 1, 0, "AlbumModel");
     qmlRegisterType<ArtistModel>("Waves.Core", 1, 0, "ArtistModel");
+    qmlRegisterType<PlaylistModel>("Waves.Core", 1, 0, "PlaylistModel");
+    qmlRegisterType<VideoModel>("Waves.Core", 1, 0, "VideoModel");
+    qmlRegisterType<VideoItem>("Waves.Core", 1, 0, "VideoOutput");
     qmlRegisterUncreatableType<QueueModel>("Waves.Core", 1, 0, "QueueModel", QStringLiteral("Use Player.queue"));
 
     QQmlApplicationEngine engine;

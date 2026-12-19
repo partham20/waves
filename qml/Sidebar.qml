@@ -7,7 +7,10 @@ Rectangle {
     id: sidebar
 
     property string section: "home"
+    property int currentPlaylist: -1
     signal navigate(string section)
+    signal openPlaylist(int playlistId)
+    signal openFiles()
 
     color: Theme.sidebar
     implicitWidth: 232
@@ -41,9 +44,12 @@ Rectangle {
         Repeater {
             model: [
                 { key: "home", label: qsTr("Home"), icon: "home" },
+                { key: "search", label: qsTr("Search"), icon: "search" },
                 { key: "songs", label: qsTr("Songs"), icon: "songs" },
                 { key: "albums", label: qsTr("Albums"), icon: "album" },
                 { key: "artists", label: qsTr("Artists"), icon: "artist" },
+                { key: "videos", label: qsTr("Videos"), icon: "video" },
+                { key: "playlists", label: qsTr("Playlists"), icon: "playlist" },
             ]
             delegate: SidebarButton {
                 required property var modelData
@@ -55,7 +61,36 @@ Rectangle {
             }
         }
 
-        Item { Layout.fillHeight: true }
+        // Playlists, newest first
+        Rectangle { Layout.fillWidth: true; Layout.topMargin: 10; Layout.bottomMargin: 6; height: 1; color: Theme.border }
+        ListView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: PlaylistModel {}
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            delegate: ItemDelegate {
+                id: pl
+                required property int playlistId
+                required property string name
+                width: ListView.view.width
+                height: 34
+                hoverEnabled: true
+                onClicked: sidebar.openPlaylist(playlistId)
+                background: Rectangle {
+                    radius: Theme.radius
+                    color: sidebar.currentPlaylist === pl.playlistId ? Theme.surfaceActive : (pl.hovered ? Theme.surface : "transparent")
+                }
+                contentItem: Label {
+                    leftPadding: 10
+                    text: pl.name
+                    color: sidebar.currentPlaylist === pl.playlistId ? Theme.textPrimary : Theme.textSecondary
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
 
         // Scan progress
         ColumnLayout {
@@ -78,6 +113,12 @@ Rectangle {
             }
         }
 
+        SidebarButton {
+            Layout.fillWidth: true
+            text: qsTr("Open file…")
+            iconName: "open"
+            onClicked: sidebar.openFiles()
+        }
         SidebarButton {
             Layout.fillWidth: true
             text: qsTr("Settings")

@@ -44,6 +44,19 @@ public:
     // Track for a file, from the library if known, otherwise read from tags.
     Track trackForPath(const QString &path);
 
+    // Playlists
+    Q_INVOKABLE int createPlaylist(const QString &name);
+    Q_INVOKABLE bool renamePlaylist(int playlistId, const QString &name);
+    Q_INVOKABLE bool deletePlaylist(int playlistId);
+    Q_INVOKABLE QString playlistName(int playlistId);
+    Q_INVOKABLE bool addToPlaylist(int playlistId, const QStringList &paths);
+    Q_INVOKABLE bool addModelRowToPlaylist(int playlistId, QObject *trackModel, int row);
+    Q_INVOKABLE bool addModelToPlaylist(int playlistId, QObject *trackModel);
+    Q_INVOKABLE bool removeFromPlaylist(int playlistId, int position);
+    Q_INVOKABLE bool movePlaylistItem(int playlistId, int from, int to);
+    Q_INVOKABLE bool exportPlaylist(int playlistId, const QUrl &fileUrl);
+    Q_INVOKABLE int importPlaylist(const QUrl &fileUrl);
+
     Q_INVOKABLE void addFolder(const QUrl &folderUrl);
     Q_INVOKABLE void removeFolder(const QString &folder);
     Q_INVOKABLE void rescan();
@@ -53,11 +66,15 @@ signals:
     void scanningChanged();
     void scanProgressChanged();
     void contentChanged();
+    void playlistsChanged();
+    void playlistContentChanged(int playlistId);
     void lastErrorChanged();
     void requestScan(const QStringList &folders);
 
 private:
     void saveFolders();
+    bool renumberPlaylist(int playlistId, const QStringList &paths);
+    QStringList playlistPaths(int playlistId);
     void refreshCount();
     void setError(const QString &error);
 
