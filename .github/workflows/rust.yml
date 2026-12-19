@@ -71,7 +71,12 @@ jobs:
           "LIBVLC_LIB_DIR=$root\sdk\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Tests
-        run: cargo test --workspace
+        shell: pwsh
+        run: |
+          # Test programs that link libVLC need its DLLs on PATH to start.
+          $env:PATH = "$env:VLC_ROOT;$env:PATH"
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
         run: cargo build --release
