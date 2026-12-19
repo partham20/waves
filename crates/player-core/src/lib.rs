@@ -4,7 +4,9 @@
 //! can change without touching the interface.
 
 mod engine;
+mod thumbnail;
 mod vlc;
 
-pub use engine::{AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, VideoFrame, VideoSink};
+pub use engine::{AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo, VideoFrame, VideoSink};
+pub use thumbnail::FrameGrabber;
 pub use vlc::VlcEngine;

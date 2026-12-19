@@ -18,7 +18,7 @@ use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, 
 use waves_library::{cover_tint, find_video, format_duration, Album, Library, Paths, Playlist, Sort, Track, TrackFilter};
 use waves_online::{is_web_link, Stream};
 use waves_lyrics::LyricsSync;
-use waves_player::{AudioDevice, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, VideoFrame, VlcEngine};
+use waves_player::{AudioDevice, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo, VideoFrame, VlcEngine};
 
 use models::{album_row, artist_row, ImageCache, SongModel};
 use queue::{Queue, Repeat};
@@ -54,6 +54,10 @@ struct App {
     watch_from: u64,
     albums: Vec<waves_library::Album>,
     artists: Vec<waves_library::Artist>,
+    videos: Vec<Track>,
+    thumbnailing: Arc<AtomicBool>,
+    /// Videos already tried, so one that can't be read isn't tried forever.
+    thumbs_tried: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     playlists: Vec<Playlist>,
     /// The playlist shown on the playlist page.
     open_playlist: Option<i64>,
@@ -68,6 +72,8 @@ struct App {
     /// Settings changed at this time, to be saved once things settle.
     settings_dirty: Option<Instant>,
     media: Option<media_keys::MediaKeys>,
+    audio_tracks: Vec<TrackInfo>,
+    subtitle_tracks: Vec<TrackInfo>,
     search: String,
     queue: Queue,
     lyrics: LyricsSync,
@@ -134,6 +140,7 @@ impl App {
         let artists: Vec<ArtistRow> = self.artists.iter().map(|a| artist_row(&self.images, a)).collect();
         ui.set_albums(ModelRc::new(VecModel::from(albums)));
         ui.set_artists(ModelRc::new(VecModel::from(artists)));
+        self.reload_videos(ui);
         let count = self.lib.track_count().unwrap_or(0);
         ui.set_library_empty(count == 0 && self.lib.folders().map(|f| f.is_empty()).unwrap_or(true));
         let folders: Vec<SharedString> =
@@ -153,6 +160,73 @@ impl App {
         ui.set_detail_tint(self.tint(cover.as_deref()));
         self.detail.set_tracks(tracks);
         self.detail.set_playing(self.queue.current().map(|t| t.path.as_path()));
+    }
+
+    fn reload_videos(&mut self, ui: &AppWindow) {
+        let filter = TrackFilter { videos: true, sort: Sort::Title, ..Default::default() };
+        self.videos = self.lib.tracks(&filter).unwrap_or_default();
+        let rows: Vec<VideoRow> = self
+            .videos
+            .iter()
+            .map(|v| {
+                let thumb = self.images.get(v.cover.as_deref());
+                VideoRow {
+                    title: v.display_title().into(),
+                    duration: format_duration(v.duration_ms).into(),
+                    has_thumb: thumb.is_some(),
+                    thumb: thumb.unwrap_or_default(),
+                }
+            })
+            .collect();
+        ui.set_videos(ModelRc::new(VecModel::from(rows)));
+    }
+
+    /// Makes thumbnails for videos that have none, on a worker thread with
+    /// its own silent player. The Videos page refreshes as they appear.
+    fn start_thumbnails(&self, ui: &AppWindow) {
+        if self.thumbnailing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let busy = self.thumbnailing.clone();
+        let tried = self.thumbs_tried.clone();
+        let db = self.paths.database.clone();
+        let covers = self.paths.covers.clone();
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let work = || -> Option<()> {
+                let lib = Library::open(&db).ok()?;
+                let todo: Vec<PathBuf> = {
+                    let mut tried = tried.lock().unwrap();
+                    lib.videos_without_thumbnail().ok()?.into_iter().filter(|p| tried.insert(p.clone())).collect()
+                };
+                if todo.is_empty() {
+                    return Some(());
+                }
+                let mut grabber = waves_player::FrameGrabber::new().ok()?;
+                for (n, video) in todo.iter().enumerate() {
+                    let frame = grabber.grab(video);
+                    if grabber.duration_ms() > 0 {
+                        let _ = lib.set_duration_if_unknown(video, grabber.duration_ms());
+                    }
+                    let Some(frame) = frame else { continue };
+                    let file = waves_library::thumbnail_path(&covers, video);
+                    if waves_library::save_thumbnail(&frame.rgba, frame.width, frame.height, &file) {
+                        let _ = lib.set_cover(video, &file);
+                    }
+                    if n % 4 == 3 || n + 1 == todo.len() {
+                        let weak = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.invoke_thumbnails_updated_internal();
+                            }
+                        });
+                    }
+                }
+                Some(())
+            };
+            work();
+            busy.store(false, Ordering::Release);
+        });
     }
 
     fn reload_playlists(&mut self, ui: &AppWindow) {
@@ -500,6 +574,7 @@ impl App {
                 if !self.device.is_empty() {
                     self.engine.set_audio_device(&self.device);
                 }
+                self.engine.set_rate(ui.get_rate());
                 ui.set_status_message(SharedString::new());
             }
             Err(e) => {
@@ -644,6 +719,21 @@ impl App {
         ui.set_audio_device_index(index as i32);
     }
 
+    /// Fills the options panel with the tracks of what's playing.
+    fn refresh_tracks(&mut self, ui: &AppWindow) {
+        self.audio_tracks = self.engine.audio_tracks();
+        self.subtitle_tracks = self.engine.subtitle_tracks();
+        let names = |v: &[TrackInfo]| -> ModelRc<SharedString> {
+            ModelRc::new(VecModel::from(v.iter().map(|t| SharedString::from(t.name.as_str())).collect::<Vec<_>>()))
+        };
+        ui.set_audio_tracks(names(&self.audio_tracks));
+        ui.set_subtitle_tracks(names(&self.subtitle_tracks));
+        let cur = self.engine.audio_track();
+        ui.set_audio_track_index(self.audio_tracks.iter().position(|t| t.id == cur).map(|i| i as i32).unwrap_or(-1));
+        let cur = self.engine.subtitle_track();
+        ui.set_subtitle_track_index(self.subtitle_tracks.iter().position(|t| t.id == cur).map(|i| i as i32).unwrap_or(-1));
+    }
+
     fn sync_ui_flags(&self, ui: &AppWindow) {
         ui.set_shuffle(self.queue.shuffle());
         ui.set_repeat_mode(match self.queue.repeat {
@@ -734,6 +824,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         watch_from: 0,
         albums: Vec::new(),
         artists: Vec::new(),
+        videos: Vec::new(),
+        thumbnailing: Arc::default(),
+        thumbs_tried: Arc::default(),
         playlists: Vec::new(),
         open_playlist: None,
         pending_add: None,
@@ -745,6 +838,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         device: String::new(),
         settings_dirty: None,
         media: None,
+        audio_tracks: Vec::new(),
+        subtitle_tracks: Vec::new(),
         search: String::new(),
         queue: Queue::default(),
         lyrics: LyricsSync::default(),
@@ -873,6 +968,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    ui.on_thumbnails_updated_internal(with_app!(ui, a, {
+        a.images.clear();
+        a.reload_videos(&ui);
+    }));
+    ui.on_play_video({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i| {
+            if let Some(ui) = weak.upgrade() {
+                let mut a = app.borrow_mut();
+                let videos = a.videos.clone();
+                a.play_list(&ui, videos, i.max(0) as usize);
+                ui.set_page("now".into());
+            }
+        }
+    });
     ui.on_song_action({
         let app = app.clone();
         let weak = ui.as_weak();
@@ -972,6 +1083,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
             });
+        }
+    });
+    ui.on_options_opened(with_app!(ui, a, { a.refresh_tracks(&ui); }));
+    ui.on_rate_chosen({
+        let app = app.clone();
+        move |r| app.borrow_mut().engine.set_rate(r)
+    });
+    ui.on_audio_track_chosen({
+        let app = app.clone();
+        move |i| {
+            let mut a = app.borrow_mut();
+            if let Some(id) = a.audio_tracks.get(i as usize).map(|t| t.id) {
+                a.engine.set_audio_track(id);
+            }
+        }
+    });
+    ui.on_subtitle_track_chosen({
+        let app = app.clone();
+        move |i| {
+            let mut a = app.borrow_mut();
+            if let Some(id) = a.subtitle_tracks.get(i as usize).map(|t| t.id) {
+                a.engine.set_subtitle_track(id);
+            }
+        }
+    });
+    ui.on_load_subtitle({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move || {
+            let start = app.borrow().queue.current().and_then(|t| t.path.parent().map(Path::to_path_buf));
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Choose a subtitle file")
+                .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi"]);
+            if let Some(dir) = start.filter(|d| d.is_dir()) {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(path) = dialog.pick_file() else { return };
+            if let Some(ui) = weak.upgrade() {
+                let mut a = app.borrow_mut();
+                match a.engine.add_subtitle_file(&path) {
+                    Ok(()) => {
+                        a.toast(&ui, "Subtitles loaded");
+                        // libVLC adds the track a moment later.
+                        let weak = ui.as_weak();
+                        let app = app.clone();
+                        slint::Timer::single_shot(Duration::from_millis(700), move || {
+                            if let Some(ui) = weak.upgrade() {
+                                app.borrow_mut().refresh_tracks(&ui);
+                            }
+                        });
+                    }
+                    Err(e) => a.toast(&ui, e.to_string()),
+                }
+            }
         }
     });
     ui.on_media_key({
@@ -1074,6 +1239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 a.scanning = false;
                 a.images.clear();
                 a.reload_library(&ui);
+                a.start_thumbnails(&ui);
             }
         }
     });

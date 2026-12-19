@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::engine::{AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, VideoFrame, VideoSink};
+use crate::engine::{
+    AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo, VideoFrame, VideoSink,
+};
 
 /// Biggest picture we ask libVLC for; larger video is scaled down by libVLC.
 const MAX_WIDTH: u32 = 1920;
@@ -44,12 +46,18 @@ unsafe impl Send for VlcEngine {}
 
 impl VlcEngine {
     pub fn new() -> Result<Self, EngineError> {
+        Self::with_args(&[])
+    }
+
+    /// An engine with extra libVLC options, like `--no-audio`.
+    pub fn with_args(extra: &[&str]) -> Result<Self, EngineError> {
         // WAVES_VLC_LOG=1 prints libVLC's own log, for troubleshooting.
         let verbose = std::env::var_os("WAVES_VLC_LOG").is_some();
         let args: Vec<CString> = ["--no-video-title-show", "--no-snapshot-preview", "--no-stats"]
             .iter()
             .copied()
             .chain(if verbose { ["-vv"] } else { ["--quiet"] })
+            .chain(extra.iter().copied())
             .map(|a| CString::new(a).unwrap())
             .collect();
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
@@ -187,6 +195,46 @@ impl MediaEngine for VlcEngine {
         self.install_video_callbacks();
     }
 
+    fn set_rate(&mut self, rate: f32) {
+        unsafe { ffi::libvlc_media_player_set_rate(self.player, rate.clamp(0.25, 4.0)) };
+    }
+
+    fn audio_tracks(&self) -> Vec<TrackInfo> {
+        unsafe { read_tracks(ffi::libvlc_audio_get_track_description(self.player)) }
+    }
+
+    fn audio_track(&self) -> i32 {
+        unsafe { ffi::libvlc_audio_get_track(self.player) }
+    }
+
+    fn set_audio_track(&mut self, id: i32) {
+        unsafe { ffi::libvlc_audio_set_track(self.player, id) };
+    }
+
+    fn subtitle_tracks(&self) -> Vec<TrackInfo> {
+        unsafe { read_tracks(ffi::libvlc_video_get_spu_description(self.player)) }
+    }
+
+    fn subtitle_track(&self) -> i32 {
+        unsafe { ffi::libvlc_video_get_spu(self.player) }
+    }
+
+    fn set_subtitle_track(&mut self, id: i32) {
+        unsafe { ffi::libvlc_video_set_spu(self.player, id) };
+    }
+
+    fn add_subtitle_file(&mut self, path: &Path) -> Result<(), EngineError> {
+        let uri = file_uri(path);
+        let c = CString::new(uri.clone()).map_err(|_| EngineError::Open(uri.clone()))?;
+        // 0 = libvlc_media_slave_type_subtitle
+        let rc = unsafe { ffi::libvlc_media_player_add_slave(self.player, 0, c.as_ptr(), true) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(EngineError::Open(uri))
+        }
+    }
+
     fn equalizer_info(&self) -> EqualizerInfo {
         unsafe {
             let bands = ffi::libvlc_audio_equalizer_get_band_count();
@@ -266,6 +314,48 @@ impl MediaEngine for VlcEngine {
 
     fn version(&self) -> String {
         unsafe { CStr::from_ptr(ffi::libvlc_get_version()) }.to_string_lossy().into_owned()
+    }
+}
+
+/// Reads and frees a libVLC track list.
+unsafe fn read_tracks(list: *mut ffi::libvlc_track_description_t) -> Vec<TrackInfo> {
+    let mut out = Vec::new();
+    let mut node = list;
+    while !node.is_null() {
+        let t = &*node;
+        let name = if t.psz_name.is_null() {
+            format!("Track {}", t.i_id)
+        } else {
+            CStr::from_ptr(t.psz_name).to_string_lossy().into_owned()
+        };
+        out.push(TrackInfo { id: t.i_id, name });
+        node = t.p_next;
+    }
+    if !list.is_null() {
+        ffi::libvlc_track_description_list_release(list);
+    }
+    out
+}
+
+/// A file:// URI for a local path, with the characters URIs don't allow escaped.
+fn file_uri(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from(if s.starts_with('/') { "file://" } else { "file:///" });
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn file_uris() {
+        assert_eq!(super::file_uri(std::path::Path::new("/a b/c.srt")), "file:///a%20b/c.srt");
+        assert_eq!(super::file_uri(std::path::Path::new("C:\\Movies\\x.srt")), "file:///C:/Movies/x.srt");
     }
 }
 

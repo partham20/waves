@@ -54,6 +54,14 @@ pub struct AudioDevice {
     pub name: String,
 }
 
+/// An audio or subtitle track inside a media file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackInfo {
+    /// Pass back to the matching `set_*_track`. -1 means "off" for subtitles.
+    pub id: i32,
+    pub name: String,
+}
+
 /// What Waves needs from a playback engine.
 pub trait MediaEngine: Send {
     fn open(&mut self, path: &Path) -> Result<(), EngineError>;
@@ -77,6 +85,17 @@ pub trait MediaEngine: Send {
     fn position_ms(&self) -> u64;
     fn duration_ms(&self) -> u64;
     fn has_video(&self) -> bool;
+
+    /// Playback speed: 1.0 is normal.
+    fn set_rate(&mut self, rate: f32);
+    fn audio_tracks(&self) -> Vec<TrackInfo>;
+    fn audio_track(&self) -> i32;
+    fn set_audio_track(&mut self, id: i32);
+    fn subtitle_tracks(&self) -> Vec<TrackInfo>;
+    fn subtitle_track(&self) -> i32;
+    fn set_subtitle_track(&mut self, id: i32);
+    /// Adds a subtitle file (.srt, .ass, ...) to what's playing and shows it.
+    fn add_subtitle_file(&mut self, path: &Path) -> Result<(), EngineError>;
 
     fn equalizer_info(&self) -> EqualizerInfo;
     /// None turns the equalizer off.

@@ -15,6 +15,7 @@ pub struct Track {
     pub duration_ms: u64,
     /// Cached cover image file, if the song has art.
     pub cover: Option<PathBuf>,
+    pub is_video: bool,
 }
 
 impl Track {

@@ -35,7 +35,10 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 - **Remembers** volume, shuffle, repeat, equalizer and output device.
 - **Media keys:** keyboard media keys and the Windows media overlay (MPRIS on Linux) play, pause and skip.
 
-Next: video thumbnails, playback speed, subtitles and audio tracks for video, then online lyrics (LRCLIB), word-by-word lyrics and an installer.
+- **Videos page:** video files in your folders, with thumbnails Waves makes in the background.
+- **Speed, audio track, subtitles:** the 1× button on the player bar opens speed (0.5× to 2×), the audio track and subtitle choice, and loading a subtitle file. A subtitle file with the same name as the video loads by itself.
+
+Next: online lyrics (LRCLIB), word-by-word lyrics and an installer.
 
 ## Running on Windows
 

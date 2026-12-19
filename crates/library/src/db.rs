@@ -30,6 +30,8 @@ pub struct TrackFilter {
     pub album: Option<(String, String)>,
     pub search: Option<String>,
     pub sort: Sort,
+    /// List video files instead of songs.
+    pub videos: bool,
 }
 
 /// One connection to the library database. Open one per thread.
@@ -70,6 +72,8 @@ const SCHEMA: &[&str] = &[
         path TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_playlist_items ON playlist_items(playlist_id, position);",
+    // v3: video files live in the same table, marked kind = 1.
+    "ALTER TABLE tracks ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;",
 ];
 
 fn path_text(p: &Path) -> String {
@@ -91,6 +95,7 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<Track> {
         year: r.get("year")?,
         duration_ms: r.get::<_, i64>("duration_ms")?.max(0) as u64,
         cover: (!cover.is_empty()).then(|| PathBuf::from(cover)),
+        is_video: r.get::<_, i64>("kind").unwrap_or(0) == 1,
     })
 }
 
@@ -156,11 +161,12 @@ impl Library {
     pub fn upsert(&self, t: &Track) -> Result<()> {
         self.conn
             .prepare_cached(
-                "INSERT INTO tracks (path, mtime, title, artist, album, album_artist, track_no, disc_no, year, duration_ms, cover)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO tracks (path, mtime, title, artist, album, album_artist, track_no, disc_no, year, duration_ms, cover, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime, title=excluded.title, artist=excluded.artist,
                     album=excluded.album, album_artist=excluded.album_artist, track_no=excluded.track_no,
-                    disc_no=excluded.disc_no, year=excluded.year, duration_ms=excluded.duration_ms, cover=excluded.cover",
+                    disc_no=excluded.disc_no, year=excluded.year, duration_ms=excluded.duration_ms, cover=excluded.cover,
+                    kind=excluded.kind",
             )?
             .execute(params![
                 path_text(&t.path),
@@ -174,6 +180,7 @@ impl Library {
                 t.year,
                 t.duration_ms as i64,
                 t.cover.as_deref().map(path_text).unwrap_or_default(),
+                t.is_video as i64,
             ])?;
         Ok(())
     }
@@ -196,7 +203,32 @@ impl Library {
     // --- reader side ------------------------------------------------------
 
     pub fn track_count(&self) -> Result<u32> {
-        Ok(self.conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?)
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 0", [], |r| r.get(0))?)
+    }
+
+    pub fn video_count(&self) -> Result<u32> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 1", [], |r| r.get(0))?)
+    }
+
+    /// Videos that don't have a thumbnail yet.
+    pub fn videos_without_thumbnail(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM tracks WHERE kind = 1 AND cover = '' ORDER BY added_at DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Fills in a length that the tags didn't have.
+    pub fn set_duration_if_unknown(&self, path: &Path, duration_ms: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET duration_ms = ?2 WHERE path = ?1 AND duration_ms = 0",
+            params![path_text(path), duration_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_cover(&self, path: &Path, cover: &Path) -> Result<()> {
+        self.conn.execute("UPDATE tracks SET cover = ?2 WHERE path = ?1", params![path_text(path), path_text(cover)])?;
+        Ok(())
     }
 
     pub fn track_by_path(&self, path: &Path) -> Result<Option<Track>> {
@@ -204,7 +236,7 @@ impl Library {
     }
 
     pub fn tracks(&self, f: &TrackFilter) -> Result<Vec<Track>> {
-        let mut sql = String::from("SELECT * FROM tracks WHERE 1=1");
+        let mut sql = format!("SELECT * FROM tracks WHERE kind = {}", f.videos as i64);
         let mut binds: Vec<String> = Vec::new();
         if let Some(artist) = f.artist.as_deref().filter(|s| !s.is_empty()) {
             sql += " AND (album_artist = ? COLLATE NOCASE OR artist = ? COLLATE NOCASE OR artist LIKE ? ESCAPE '\\')";
@@ -245,7 +277,7 @@ impl Library {
         let mut sql = String::from(
             "SELECT album, (CASE WHEN album_artist <> '' THEN album_artist ELSE artist END) AS owner,
                     MAX(year), MAX(cover), COUNT(*)
-             FROM tracks WHERE album <> ''",
+             FROM tracks WHERE album <> '' AND kind = 0",
         );
         let mut binds = Vec::new();
         if let Some(a) = artist {
@@ -271,7 +303,7 @@ impl Library {
         let mut stmt = self.conn.prepare(
             "SELECT (CASE WHEN album_artist <> '' THEN album_artist ELSE artist END) AS name,
                     COUNT(*), COUNT(DISTINCT album), MAX(cover)
-             FROM tracks GROUP BY name COLLATE NOCASE HAVING name <> '' ORDER BY name COLLATE NOCASE",
+             FROM tracks WHERE kind = 0 GROUP BY name COLLATE NOCASE HAVING name <> '' ORDER BY name COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |r| {
             let cover: String = r.get(3)?;

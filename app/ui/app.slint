@@ -38,6 +38,13 @@ export struct AlbumRow {
     has-cover: bool,
 }
 
+export struct VideoRow {
+    title: string,
+    duration: string,
+    thumb: image,
+    has-thumb: bool,
+}
+
 export struct ArtistRow {
     name: string,
     songs: int,
@@ -364,6 +371,7 @@ export component AppWindow inherits Window {
     in property <string> songs-summary;
     in property <[AlbumRow]> albums;
     in property <[ArtistRow]> artists;
+    in property <[VideoRow]> videos;
     in property <[SongRow]> detail-songs;
     in property <string> detail-title;
     in property <string> detail-subtitle;
@@ -418,6 +426,13 @@ export component AppWindow inherits Window {
     in-out property <float> eq-preamp;
     in property <[string]> audio-devices;
     in-out property <int> audio-device-index;
+    // Playback options panel
+    in-out property <bool> options-open;
+    in-out property <float> rate: 1;
+    in property <[string]> audio-tracks;
+    in-out property <int> audio-track-index;
+    in property <[string]> subtitle-tracks;
+    in-out property <int> subtitle-track-index;
     in property <int> current-playlist: -1;
     // Name dialog: "" closed, "new", "rename", "save-queue"
     in-out property <string> name-dialog;
@@ -432,6 +447,8 @@ export component AppWindow inherits Window {
     callback shuffle-detail();
     callback open-album(int);
     callback open-artist(int);
+    callback play-video(int);
+    callback thumbnails-updated-internal();
     callback add-folder();
     callback remove-folder(int);
     callback rescan();
@@ -468,12 +485,17 @@ export component AppWindow inherits Window {
     callback eq-preamp-changed(float);
     callback audio-device-chosen(int);
     callback media-key(string);
+    callback options-opened();
+    callback rate-chosen(float);
+    callback audio-track-chosen(int);
+    callback subtitle-track-chosen(int);
+    callback load-subtitle();
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == " ") { root.toggle-play(); return accept; }
-            if (event.text == Key.Escape) { if (root.link-open) { root.link-open = false; return accept; } if (root.name-dialog != "") { root.name-dialog = ""; return accept; } if (root.confirm-delete) { root.confirm-delete = false; return accept; } root.exit-fullscreen(); return accept; }
+            if (event.text == Key.Escape) { if (root.link-open) { root.link-open = false; return accept; } if (root.name-dialog != "") { root.name-dialog = ""; return accept; } if (root.confirm-delete) { root.confirm-delete = false; return accept; } if (root.options-open) { root.options-open = false; return accept; } root.exit-fullscreen(); return accept; }
             if (event.text == "f" || event.text == "F" || event.text == Key.F11) { root.toggle-fullscreen(); return accept; }
             if (event.text == Key.RightArrow) { root.seek-by(5000); return accept; }
             if (event.text == Key.LeftArrow) { root.seek-by(-5000); return accept; }
@@ -503,6 +525,7 @@ export component AppWindow inherits Window {
                 SidebarItem { text: "Songs"; icon: @image-url("icons/songs.svg"); current: root.page == "songs"; clicked => { root.navigate("songs"); } }
                 SidebarItem { text: "Albums"; icon: @image-url("icons/album.svg"); current: root.page == "albums" || root.page == "album"; clicked => { root.navigate("albums"); } }
                 SidebarItem { text: "Artists"; icon: @image-url("icons/artist.svg"); current: root.page == "artists" || root.page == "artist"; clicked => { root.navigate("artists"); } }
+                SidebarItem { text: "Videos"; icon: @image-url("icons/video.svg"); current: root.page == "videos"; clicked => { root.navigate("videos"); } }
                 SidebarItem { text: "Now playing"; icon: @image-url("icons/lyrics.svg"); current: root.page == "now"; clicked => { root.navigate("now"); } }
                 SidebarItem { text: "Queue"; icon: @image-url("icons/queue.svg"); current: root.page == "queue"; clicked => { root.navigate("queue"); } }
                 HorizontalLayout {
@@ -690,6 +713,56 @@ export component AppWindow inherits Window {
                                 Text { text: artist.songs + (artist.songs == 1 ? " song" : " songs"); color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; }
                             }
                             artist-touch := TouchArea { clicked => { root.open-artist(i); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+
+                // Videos grid
+                if !root.has-video && root.page == "videos": VerticalLayout {
+                    padding: 28px;
+                    padding-bottom: 0;
+                    spacing: 16px;
+                    PageTitle { title: "Videos"; subtitle: root.videos.length == 1 ? "1 video" : root.videos.length + " videos"; }
+                    if root.videos.length == 0: Text {
+                        text: "Video files in your music folders show up here (mp4, mkv, webm, mov and more).";
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                    videos-flick := Flickable {
+                        property <int> columns: max(1, floor(self.width / 280px));
+                        property <length> cell: self.width / self.columns;
+                        property <length> cell-height: (self.cell - 16px) * 9 / 16 + 64px;
+                        content-height: ceil(root.videos.length / self.columns) * self.cell-height;
+                        for video[i] in root.videos: Rectangle {
+                            x: mod(i, videos-flick.columns) * videos-flick.cell;
+                            y: floor(i / videos-flick.columns) * videos-flick.cell-height;
+                            width: videos-flick.cell;
+                            height: videos-flick.cell-height;
+                            border-radius: 12px;
+                            background: video-touch.has-hover ? Theme.surface : transparent;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Rectangle {
+                                    height: (parent.width - 16px) * 9 / 16;
+                                    border-radius: 8px;
+                                    clip: true;
+                                    background: Theme.surface-active;
+                                    if video.has-thumb: Image { width: parent.width; height: parent.height; source: video.thumb; image-fit: cover; }
+                                    if !video.has-thumb: Image { source: @image-url("icons/video.svg"); width: 40px; height: 40px; colorize: Theme.text-muted; }
+                                    if video.duration != "0:00": Rectangle {
+                                        x: parent.width - self.width - 6px;
+                                        y: parent.height - self.height - 6px;
+                                        width: dur.preferred-width + 10px;
+                                        height: 20px;
+                                        border-radius: 4px;
+                                        background: #000000c0;
+                                        dur := Text { text: video.duration; color: white; font-size: 11px; }
+                                    }
+                                }
+                                Text { text: video.title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
+                            }
+                            video-touch := TouchArea { clicked => { root.play-video(i); } mouse-cursor: pointer; }
                         }
                     }
                 }
@@ -1119,25 +1192,59 @@ export component AppWindow inherits Window {
                         }
                     }
                     HorizontalLayout {
-                        width: 300px;
+                        width: 340px;
                         alignment: end;
-                        spacing: 8px;
-                        IconButton {
-                            icon: @image-url("icons/lyrics.svg");
-                            icon-size: 18px;
-                            active: root.page == "now";
-                            clicked => { root.navigate("now"); }
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: @image-url("icons/lyrics.svg");
+                                icon-size: 18px;
+                                active: root.page == "now";
+                                clicked => { root.navigate("now"); }
+                            }
                         }
-                        IconButton {
-                            icon: @image-url("icons/queue.svg");
-                            icon-size: 18px;
-                            active: root.page == "queue";
-                            clicked => { root.navigate("queue"); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: @image-url("icons/queue.svg");
+                                icon-size: 18px;
+                                active: root.page == "queue";
+                                clicked => { root.navigate("queue"); }
+                            }
                         }
-                        if root.has-video: IconButton {
-                            icon: root.fullscreen ? @image-url("icons/exit-fullscreen.svg") : @image-url("icons/fullscreen.svg");
-                            icon-size: 18px;
-                            clicked => { root.toggle-fullscreen(); }
+                        // Speed, audio track and subtitles
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 40px;
+                                height: 24px;
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: root.options-open || root.rate != 1 ? Theme.accent : Theme.border;
+                                background: opt-touch.has-hover ? Theme.surface-hover : transparent;
+                                Text {
+                                    text: root.rate + "×";
+                                    color: root.rate != 1 ? Theme.accent : Theme.text-secondary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                }
+                                opt-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.options-open = !root.options-open;
+                                        if (root.options-open) { root.options-opened(); }
+                                    }
+                                }
+                            }
+                        }
+                        if root.has-video: VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: root.fullscreen ? @image-url("icons/exit-fullscreen.svg") : @image-url("icons/fullscreen.svg");
+                                icon-size: 18px;
+                                clicked => { root.toggle-fullscreen(); }
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -1146,13 +1253,56 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             SeekBar {
-                                width: 120px;
+                                width: 100px;
                                 maximum: 100;
                                 value: root.volume;
                                 released(v) => { root.volume = v; root.volume-changed(v); }
                             }
                         }
                     }
+                }
+            }
+
+            // Playback options: speed, audio track, subtitles
+            if root.options-open: Rectangle {
+                width: 320px;
+                height: opt-layout.preferred-height;
+                x: main.width - self.width - 16px;
+                y: main.height - 92px - self.height - 8px;
+                border-radius: 12px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #00000080;
+                TouchArea {}
+                opt-layout := VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text { text: "Speed"; color: Theme.text-primary; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for r in [0.5, 0.75, 1, 1.25, 1.5, 2]: Rectangle {
+                            height: 30px;
+                            border-radius: 8px;
+                            background: root.rate == r ? Theme.accent : (speed-touch.has-hover ? Theme.surface-hover : Theme.surface-active);
+                            Text { text: r + "×"; color: root.rate == r ? #0B0E14 : Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            speed-touch := TouchArea { mouse-cursor: pointer; clicked => { root.rate = r; root.rate-chosen(r); } }
+                        }
+                    }
+                    if root.has-video && root.audio-tracks.length > 1: Text { text: "Audio track"; color: Theme.text-primary; font-weight: 600; }
+                    if root.has-video && root.audio-tracks.length > 1: ComboBox {
+                        model: root.audio-tracks;
+                        current-index <=> root.audio-track-index;
+                        selected => { root.audio-track-chosen(self.current-index); }
+                    }
+                    if root.has-video: Text { text: "Subtitles"; color: Theme.text-primary; font-weight: 600; }
+                    if root.has-video && root.subtitle-tracks.length > 0: ComboBox {
+                        model: root.subtitle-tracks;
+                        current-index <=> root.subtitle-track-index;
+                        selected => { root.subtitle-track-chosen(self.current-index); }
+                    }
+                    if root.has-video: Button { text: "Load a subtitle file…"; clicked => { root.load-subtitle(); } }
                 }
             }
         }

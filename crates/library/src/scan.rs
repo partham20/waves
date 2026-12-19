@@ -21,6 +21,26 @@ pub struct ScanReport {
     pub total: u32,
 }
 
+fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| crate::VIDEO_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)))
+}
+
+/// Where a video's thumbnail goes (the app makes it after the scan).
+pub fn thumbnail_path(cover_dir: &Path, video: &Path) -> PathBuf {
+    let key = sha1_smol::Sha1::from(video.to_string_lossy().as_bytes()).digest().to_string();
+    cover_dir.join(format!("thumb-{key}.jpg"))
+}
+
+/// Saves an RGBA picture as a thumbnail JPEG at most 480 px wide.
+pub fn save_thumbnail(rgba: &[u8], width: u32, height: u32, file: &Path) -> bool {
+    let Some(img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else { return false };
+    let img = image::DynamicImage::ImageRgba8(img);
+    let img = if width > 480 { img.thumbnail(480, 480 * height / width.max(1)) } else { img };
+    img.to_rgb8().save_with_format(file, image::ImageFormat::Jpeg).is_ok()
+}
+
 fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -43,7 +63,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         match entry.file_type() {
             Ok(t) if t.is_dir() => walk(&path, out),
-            Ok(_) if is_audio(&path) => out.push(path),
+            Ok(_) if is_audio(&path) || is_video(&path) => out.push(path),
             _ => {}
         }
     }
@@ -146,6 +166,18 @@ pub fn scan(
                     continue;
                 }
                 let mut track = read_track(path);
+                if is_video(path) {
+                    track.is_video = true;
+                    let thumb = thumbnail_path(cover_dir, path);
+                    track.cover = thumb.is_file().then_some(thumb);
+                    lib.upsert(&track)?;
+                    if previous.is_some() {
+                        report.updated += 1
+                    } else {
+                        report.added += 1
+                    }
+                    continue;
+                }
                 let key = if track.album.is_empty() {
                     path.to_string_lossy().into_owned()
                 } else {

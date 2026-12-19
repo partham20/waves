@@ -17,6 +17,13 @@ pub struct libvlc_media_player_t {
 }
 
 #[repr(C)]
+pub struct libvlc_track_description_t {
+    pub i_id: c_int,
+    pub psz_name: *mut c_char,
+    pub p_next: *mut libvlc_track_description_t,
+}
+
+#[repr(C)]
 pub struct libvlc_equalizer_t {
     _private: [u8; 0],
 }
@@ -105,4 +112,14 @@ extern "C" {
     pub fn libvlc_audio_output_device_enum(mp: *mut libvlc_media_player_t) -> *mut libvlc_audio_output_device_t;
     pub fn libvlc_audio_output_device_list_release(p_list: *mut libvlc_audio_output_device_t);
     pub fn libvlc_audio_output_device_set(mp: *mut libvlc_media_player_t, module: *const c_char, device_id: *const c_char);
+
+    pub fn libvlc_media_player_set_rate(p_mi: *mut libvlc_media_player_t, rate: f32) -> c_int;
+    pub fn libvlc_track_description_list_release(p_track_description: *mut libvlc_track_description_t);
+    pub fn libvlc_audio_get_track_description(p_mi: *mut libvlc_media_player_t) -> *mut libvlc_track_description_t;
+    pub fn libvlc_audio_get_track(p_mi: *mut libvlc_media_player_t) -> c_int;
+    pub fn libvlc_audio_set_track(p_mi: *mut libvlc_media_player_t, i_track: c_int) -> c_int;
+    pub fn libvlc_video_get_spu_description(p_mi: *mut libvlc_media_player_t) -> *mut libvlc_track_description_t;
+    pub fn libvlc_video_get_spu(p_mi: *mut libvlc_media_player_t) -> c_int;
+    pub fn libvlc_video_set_spu(p_mi: *mut libvlc_media_player_t, i_spu: c_int) -> c_int;
+    pub fn libvlc_media_player_add_slave(p_mi: *mut libvlc_media_player_t, i_type: c_int, psz_uri: *const c_char, b_select: bool) -> c_int;
 }
