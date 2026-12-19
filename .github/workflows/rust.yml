@@ -20,7 +20,7 @@ jobs:
       - name: Install libVLC and test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvlc-dev vlc-plugin-base libfontconfig1-dev libxkbcommon-dev xvfb ffmpeg
+          sudo apt-get install -y --no-install-recommends libvlc-dev vlc-plugin-base libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libx11-xcb1 libgl1 xvfb ffmpeg
       - name: Tests
         run: cargo test --workspace
       - name: Build
@@ -28,7 +28,8 @@ jobs:
       - name: "Proof: video frames reach the Slint window"
         run: |
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=25:duration=8 -f lavfi -i sine=frequency=440:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest test.mp4
-          out=$(SLINT_BACKEND=winit-software xvfb-run -a target/release/Waves test.mp4 --smoke-test 5 | tail -1)
+          out=$(SLINT_BACKEND=winit-software RUST_BACKTRACE=1 xvfb-run -a target/release/Waves test.mp4 --smoke-test 5 2>&1 | tee run.log | tail -1) || true
+          cat run.log
           echo "$out"
           frames=$(echo "$out" | sed -n 's/.*frames=\([0-9]*\).*/\1/p')
           test "${frames:-0}" -gt 20
