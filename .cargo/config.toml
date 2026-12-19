@@ -1,0 +1,4 @@
+# Link the C runtime statically on Windows so Waves.exe needs no Visual C++
+# runtime install. (libVLC's DLLs bring their own runtime.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

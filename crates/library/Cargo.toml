@@ -1,0 +1,8 @@
+[package]
+name = "waves-library"
+description = "Music library for Waves (scanning, tags, SQLite)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

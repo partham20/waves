@@ -1,0 +1,238 @@
+//! libVLC 3 implementation of [`MediaEngine`].
+//!
+//! Video comes out through libVLC's memory ("vmem") callbacks as RGBA frames,
+//! so the UI can draw it inside its own window.
+
+mod ffi;
+
+use std::ffi::{c_char, c_uint, c_void, CStr, CString};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use crate::engine::{EngineError, MediaEngine, PlaybackState, VideoFrame, VideoSink};
+
+/// Biggest picture we ask libVLC for; larger video is scaled down by libVLC.
+const MAX_WIDTH: u32 = 1920;
+const MAX_HEIGHT: u32 = 1080;
+
+struct VideoContext {
+    /// Held from the lock callback to the unlock callback (libVLC's decode thread).
+    lock: Mutex<()>,
+    buffer: Mutex<Vec<u8>>,
+    size: Mutex<(u32, u32)>,
+    sink: Mutex<Option<VideoSink>>,
+    has_video: AtomicBool,
+    /// Raw pointer to the buffer handed to libVLC between lock and unlock.
+    planes: Mutex<*mut u8>,
+}
+
+// The raw pointer is only used while `lock` is held.
+unsafe impl Send for VideoContext {}
+unsafe impl Sync for VideoContext {}
+
+pub struct VlcEngine {
+    instance: *mut ffi::libvlc_instance_t,
+    player: *mut ffi::libvlc_media_player_t,
+    video: Arc<VideoContext>,
+}
+
+// libVLC handles are thread-safe; the engine is used from one thread at a time.
+unsafe impl Send for VlcEngine {}
+
+impl VlcEngine {
+    pub fn new() -> Result<Self, EngineError> {
+        let args: Vec<CString> = ["--no-video-title-show", "--no-snapshot-preview", "--no-stats", "--quiet"]
+            .iter()
+            .map(|a| CString::new(*a).unwrap())
+            .collect();
+        let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+        let instance = unsafe { ffi::libvlc_new(argv.len() as i32, argv.as_ptr()) };
+        if instance.is_null() {
+            return Err(EngineError::Init);
+        }
+        unsafe {
+            let name = CString::new("Waves").unwrap();
+            let agent = CString::new(concat!("Waves/", env!("CARGO_PKG_VERSION"))).unwrap();
+            ffi::libvlc_set_user_agent(instance, name.as_ptr(), agent.as_ptr());
+        }
+        let player = unsafe { ffi::libvlc_media_player_new(instance) };
+        if player.is_null() {
+            unsafe { ffi::libvlc_release(instance) };
+            return Err(EngineError::Init);
+        }
+
+        let video = Arc::new(VideoContext {
+            lock: Mutex::new(()),
+            buffer: Mutex::new(Vec::new()),
+            size: Mutex::new((0, 0)),
+            sink: Mutex::new(None),
+            has_video: AtomicBool::new(false),
+            planes: Mutex::new(std::ptr::null_mut()),
+        });
+        Ok(Self { instance, player, video })
+    }
+
+    fn install_video_callbacks(&self) {
+        let opaque = Arc::as_ptr(&self.video) as *mut c_void;
+        unsafe {
+            ffi::libvlc_video_set_callbacks(self.player, Some(video_lock), Some(video_unlock), Some(video_display), opaque);
+            ffi::libvlc_video_set_format_callbacks(self.player, Some(video_format), Some(video_cleanup));
+        }
+    }
+}
+
+impl Drop for VlcEngine {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::libvlc_media_player_stop(self.player);
+            ffi::libvlc_media_player_release(self.player);
+            ffi::libvlc_release(self.instance);
+        }
+    }
+}
+
+impl MediaEngine for VlcEngine {
+    fn open(&mut self, path: &Path) -> Result<(), EngineError> {
+        let native = path.to_string_lossy().into_owned();
+        let c_path = CString::new(native.clone()).map_err(|_| EngineError::Open(native.clone()))?;
+        let media = unsafe { ffi::libvlc_media_new_path(self.instance, c_path.as_ptr()) };
+        if media.is_null() {
+            return Err(EngineError::Open(native));
+        }
+        unsafe {
+            ffi::libvlc_media_player_set_media(self.player, media);
+            ffi::libvlc_media_release(media);
+        }
+        Ok(())
+    }
+
+    fn play(&mut self) {
+        unsafe {
+            if ffi::libvlc_media_player_get_state(self.player) == ffi::LIBVLC_PAUSED {
+                ffi::libvlc_media_player_set_pause(self.player, 0);
+            } else {
+                ffi::libvlc_media_player_play(self.player);
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        unsafe { ffi::libvlc_media_player_set_pause(self.player, 1) };
+    }
+
+    fn stop(&mut self) {
+        unsafe { ffi::libvlc_media_player_stop(self.player) };
+    }
+
+    fn seek(&mut self, position_ms: u64) {
+        unsafe { ffi::libvlc_media_player_set_time(self.player, position_ms as i64) };
+    }
+
+    fn set_volume(&mut self, percent: u32) {
+        unsafe { ffi::libvlc_audio_set_volume(self.player, percent.min(200) as i32) };
+    }
+
+    fn state(&self) -> PlaybackState {
+        match unsafe { ffi::libvlc_media_player_get_state(self.player) } {
+            ffi::LIBVLC_OPENING | ffi::LIBVLC_BUFFERING => PlaybackState::Opening,
+            ffi::LIBVLC_PLAYING => PlaybackState::Playing,
+            ffi::LIBVLC_PAUSED => PlaybackState::Paused,
+            ffi::LIBVLC_STOPPED => PlaybackState::Stopped,
+            ffi::LIBVLC_ENDED => PlaybackState::Ended,
+            ffi::LIBVLC_ERROR => PlaybackState::Error,
+            _ => PlaybackState::Idle,
+        }
+    }
+
+    fn position_ms(&self) -> u64 {
+        unsafe { ffi::libvlc_media_player_get_time(self.player) }.max(0) as u64
+    }
+
+    fn duration_ms(&self) -> u64 {
+        unsafe { ffi::libvlc_media_player_get_length(self.player) }.max(0) as u64
+    }
+
+    fn has_video(&self) -> bool {
+        self.video.has_video.load(Ordering::Acquire)
+    }
+
+    fn set_video_sink(&mut self, sink: VideoSink) {
+        *self.video.sink.lock() = Some(sink);
+        self.install_video_callbacks();
+    }
+
+    fn version(&self) -> String {
+        unsafe { CStr::from_ptr(ffi::libvlc_get_version()) }.to_string_lossy().into_owned()
+    }
+}
+
+// --- vmem callbacks (libVLC threads) -------------------------------------------
+
+unsafe extern "C" fn video_format(
+    opaque: *mut *mut c_void,
+    chroma: *mut c_char,
+    width: *mut c_uint,
+    height: *mut c_uint,
+    pitches: *mut c_uint,
+    lines: *mut c_uint,
+) -> c_uint {
+    let ctx = &*(*opaque as *const VideoContext);
+    let (mut w, mut h) = (*width, *height);
+    if w > MAX_WIDTH || h > MAX_HEIGHT {
+        let scale = f64::min(MAX_WIDTH as f64 / w as f64, MAX_HEIGHT as f64 / h as f64);
+        w = ((w as f64 * scale) as u32) & !1;
+        h = ((h as f64 * scale) as u32) & !1;
+    }
+    std::ptr::copy_nonoverlapping(b"RGBA".as_ptr() as *const c_char, chroma, 4);
+    *width = w;
+    *height = h;
+    *pitches = w * 4;
+    *lines = h;
+
+    let _guard = ctx.lock.lock();
+    *ctx.buffer.lock() = vec![0; (w * h * 4) as usize];
+    *ctx.size.lock() = (w, h);
+    ctx.has_video.store(true, Ordering::Release);
+    1
+}
+
+unsafe extern "C" fn video_cleanup(opaque: *mut c_void) {
+    let ctx = &*(opaque as *const VideoContext);
+    let _guard = ctx.lock.lock();
+    ctx.has_video.store(false, Ordering::Release);
+    *ctx.size.lock() = (0, 0);
+    ctx.buffer.lock().clear();
+}
+
+unsafe extern "C" fn video_lock(opaque: *mut c_void, planes: *mut *mut c_void) -> *mut c_void {
+    let ctx = &*(opaque as *const VideoContext);
+    // Held until video_unlock; parking_lot lets us release it from there.
+    std::mem::forget(ctx.lock.lock());
+    let ptr = ctx.buffer.lock().as_mut_ptr();
+    *ctx.planes.lock() = ptr;
+    *planes = ptr as *mut c_void;
+    std::ptr::null_mut()
+}
+
+unsafe extern "C" fn video_unlock(opaque: *mut c_void, _picture: *mut c_void, _planes: *const *mut c_void) {
+    let ctx = &*(opaque as *const VideoContext);
+    ctx.lock.force_unlock();
+}
+
+unsafe extern "C" fn video_display(opaque: *mut c_void, _picture: *mut c_void) {
+    let ctx = &*(opaque as *const VideoContext);
+    let frame = {
+        let _guard = ctx.lock.lock();
+        let (width, height) = *ctx.size.lock();
+        if width == 0 {
+            return;
+        }
+        VideoFrame { width, height, rgba: Arc::new(ctx.buffer.lock().clone()) }
+    };
+    if let Some(sink) = ctx.sink.lock().as_ref() {
+        sink(frame);
+    }
+}

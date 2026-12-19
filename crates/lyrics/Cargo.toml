@@ -1,0 +1,9 @@
+[package]
+name = "waves-lyrics"
+description = "LRC lyrics parsing and playback sync for Waves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"

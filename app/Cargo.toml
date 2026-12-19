@@ -1,0 +1,23 @@
+[package]
+name = "waves"
+description = "Waves: a music-first media player built on libVLC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "Waves"
+path = "src/main.rs"
+
+[dependencies]
+waves-player.workspace = true
+waves-lyrics.workspace = true
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software"] }
+rfd = "0.15"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

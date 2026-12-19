@@ -1,7 +1,5 @@
-build/
-build-*/
+target/
 *.user
 .vs/
-out/
 dist/
 .deps/

@@ -1,0 +1,115 @@
+name: Rust build
+
+on:
+  push:
+    branches: [rust]
+  pull_request:
+    branches: [rust]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install libVLC and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvlc-dev vlc-plugin-base libfontconfig1-dev libxkbcommon-dev xvfb ffmpeg
+      - name: Tests
+        run: cargo test --workspace
+      - name: Build
+        run: cargo build --release
+      - name: "Proof: video frames reach the Slint window"
+        run: |
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=25:duration=8 -f lavfi -i sine=frequency=440:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest test.mp4
+          out=$(SLINT_BACKEND=winit-software xvfb-run -a target/release/Waves test.mp4 --smoke-test 5 | tail -1)
+          echo "$out"
+          frames=$(echo "$out" | sed -n 's/.*frames=\([0-9]*\).*/\1/p')
+          test "${frames:-0}" -gt 20
+
+  windows:
+    runs-on: windows-latest
+    env:
+      VLC_VERSIONS: "3.0.24 3.0.23 3.0.22 3.0.21"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download libVLC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $got = $null
+          foreach ($v in $env:VLC_VERSIONS.Split(' ')) {
+            $url = "https://download.videolan.org/pub/videolan/vlc/$v/win64/vlc-$v-win64.7z"
+            Write-Host "Trying $url"
+            curl.exe -fsSL --retry 3 -o vlc.7z $url
+            if ($LASTEXITCODE -eq 0) { $got = $v; break }
+          }
+          if (-not $got) { throw "Could not download any VLC build" }
+          7z x vlc.7z -ovlc-dist | Out-Null
+          $root = (Get-ChildItem vlc-dist -Directory | Select-Object -First 1).FullName
+          $lib = Join-Path $root 'sdk\lib\libvlc.lib'
+          if (-not (Test-Path $lib)) {
+            Write-Host "Creating libvlc.lib from libvlc.dll"
+            $exports = dumpbin /exports (Join-Path $root 'libvlc.dll') | Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+            "LIBRARY libvlc`nEXPORTS`n" + ($exports -join "`n") | Set-Content -Encoding ascii libvlc.def
+            lib /nologo /def:libvlc.def /out:$lib /machine:x64
+          }
+          "VLC_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIBVLC_LIB_DIR=$root\sdk\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = 'dist\Waves'
+          New-Item -ItemType Directory -Force $dist, "$dist\licenses" | Out-Null
+          Copy-Item target\release\Waves.exe $dist
+          Copy-Item "$env:VLC_ROOT\libvlc.dll", "$env:VLC_ROOT\libvlccore.dll" $dist
+          Copy-Item "$env:VLC_ROOT\plugins" $dist -Recurse
+          Copy-Item LICENSE "$dist\licenses\Waves-GPL-3.0.txt"
+          Copy-Item README.md, THIRD_PARTY_NOTICES.md $dist
+          if (Test-Path "$env:VLC_ROOT\COPYING.txt") { Copy-Item "$env:VLC_ROOT\COPYING.txt" "$dist\licenses\VLC-COPYING.txt" }
+
+      - name: Check every DLL is in the package
+        shell: pwsh
+        run: ./scripts/check-deps.ps1 -Dist dist\Waves
+
+      - name: Proof on Windows (clean PATH, software renderer)
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          $ffmpeg = (Get-Command ffmpeg).Source
+          & $ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=25:duration=8 -f lavfi -i sine=frequency=440:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest test.mp4
+          $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
+          $env:SLINT_BACKEND = 'winit-software'   # CI machines have no GPU
+          $env:WAVES_SMOKE_OUT = "$PWD\out.txt"
+          $p = Start-Process -FilePath dist\Waves\Waves.exe -ArgumentList 'test.mp4', '--smoke-test', '6' -PassThru -Wait
+          Get-Content out.txt
+          if ($p.ExitCode -ne 0) { throw "Waves exited with $($p.ExitCode)" }
+          $m = Select-String -Path out.txt -Pattern 'frames=(\d+)'
+          if (-not $m -or [int]$m.Matches[0].Groups[1].Value -lt 20) { throw "No video frames reached the window" }
+
+      # GitHub zips the folder: one zip to download.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Waves-rust-windows-x64
+          path: dist/
+          if-no-files-found: error
