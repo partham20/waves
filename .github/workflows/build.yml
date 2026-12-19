@@ -121,6 +121,7 @@ jobs:
           # Waves only uses SQLite; drop drivers that need client libraries we don't ship.
           Get-ChildItem "$dist\sqldrivers" -Filter *.dll | Where-Object Name -ne 'qsqlite.dll' | Remove-Item
           Remove-Item "$dist\vc_redist*.exe" -ErrorAction SilentlyContinue   # runtime DLLs are bundled instead
+          Remove-Item "$dist\qmltooling" -Recurse -ErrorAction SilentlyContinue  # QML debugger plugins
           # libVLC and its plugins
           Copy-Item "$env:VLC_ROOT\libvlc.dll", "$env:VLC_ROOT\libvlccore.dll" $dist
           Copy-Item "$env:VLC_ROOT\plugins" $dist -Recurse
@@ -156,15 +157,17 @@ jobs:
           & $python scripts/smoke-test.py dist\Waves\Waves.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Zip
-        shell: pwsh
-        run: Compress-Archive -Path dist\Waves -DestinationPath Waves-windows-x64.zip -Force
-
+      # Upload the folder itself: GitHub zips artifacts, so this gives one zip, not a zip in a zip.
       - uses: actions/upload-artifact@v4
         with:
           name: Waves-windows-x64
-          path: Waves-windows-x64.zip
+          path: dist/
           if-no-files-found: error
+
+      - name: Zip for the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path dist\Waves -DestinationPath Waves-windows-x64.zip -Force
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')

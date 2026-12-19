@@ -121,6 +121,7 @@ Copy-Item (Join-Path $VcpkgRoot "installed\x64-windows\bin\*.dll") $dist
 & (Join-Path $QtDir "bin\windeployqt.exe") --release --qmldir qml --no-translations --no-opengl-sw --no-system-d3d-compiler (Join-Path $dist "Waves.exe")
 Get-ChildItem (Join-Path $dist "sqldrivers") -Filter *.dll | Where-Object Name -ne "qsqlite.dll" | Remove-Item
 Remove-Item (Join-Path $dist "vc_redist*.exe") -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $dist "qmltooling") -Recurse -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $vlcRoot "libvlc.dll"), (Join-Path $vlcRoot "libvlccore.dll") $dist
 Copy-Item (Join-Path $vlcRoot "plugins") $dist -Recurse
 $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1

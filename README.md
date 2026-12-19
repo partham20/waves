@@ -18,6 +18,10 @@ Status: milestones 1 and 2 (library, playback, synced lyrics, video, playlists, 
 
 Keyboard: Space play/pause, Ctrl+Left/Right previous/next, Shift+Left/Right seek 10 s, Ctrl+Up/Down volume, Ctrl+L lyrics, Ctrl+F search, Ctrl+O open, F11 full screen.
 
+## Running on Windows
+
+Download `Waves-windows-x64.zip`, right-click it and choose **Extract All**, then open the extracted `Waves` folder and run `Waves.exe`. Don't run it from inside the zip: Windows then can't see the DLLs next to it and reports them as missing.
+
 ## Building
 
 Needs CMake 3.21+, Qt 6.4+ (6.8 LTS for release builds), libVLC 3.0 and TagLib.
