@@ -20,7 +20,8 @@ $binaries = @(Get-ChildItem $dist -Include *.exe, *.dll -File -Recurse |
     Where-Object { $_.DirectoryName -eq $dist.Path -or $_.FullName -match '\\(platforms|styles|imageformats|iconengines|sqldrivers|tls|generic)\\' })
 $missing = @{}
 foreach ($bin in $binaries) {
-    $deps = dumpbin /nologo /dependents $bin.FullName | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+    # dumpbin lists each imported DLL alone on an indented line.
+    $deps = dumpbin /nologo /dependents $bin.FullName | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
     foreach ($dep in $deps) {
         $name = $dep.ToLower()
         if ($present.ContainsKey($name)) { continue }

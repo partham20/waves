@@ -118,6 +118,9 @@ jobs:
           # TagLib and its zlib, from vcpkg
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin\*.dll" $dist
           windeployqt --release --qmldir qml --no-translations --no-opengl-sw --no-system-d3d-compiler (Join-Path $dist 'Waves.exe')
+          # Waves only uses SQLite; drop drivers that need client libraries we don't ship.
+          Get-ChildItem "$dist\sqldrivers" -Filter *.dll | Where-Object Name -ne 'qsqlite.dll' | Remove-Item
+          Remove-Item "$dist\vc_redist*.exe" -ErrorAction SilentlyContinue   # runtime DLLs are bundled instead
           # libVLC and its plugins
           Copy-Item "$env:VLC_ROOT\libvlc.dll", "$env:VLC_ROOT\libvlccore.dll" $dist
           Copy-Item "$env:VLC_ROOT\plugins" $dist -Recurse
