@@ -117,11 +117,18 @@ if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item build-win\Waves.exe $dist
 Copy-Item build-win\*.dll $dist
+Copy-Item (Join-Path $VcpkgRoot "installed\x64-windows\bin\*.dll") $dist
 & (Join-Path $QtDir "bin\windeployqt.exe") --release --qmldir qml --no-translations --no-opengl-sw --no-system-d3d-compiler (Join-Path $dist "Waves.exe")
 Copy-Item (Join-Path $vlcRoot "libvlc.dll"), (Join-Path $vlcRoot "libvlccore.dll") $dist
 Copy-Item (Join-Path $vlcRoot "plugins") $dist -Recurse
-$crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | Select-Object -First 1
+$crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
 if ($crt) { Copy-Item "$($crt.FullName)\*.dll" $dist }
+else {
+    foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll") {
+        Copy-Item (Join-Path "$env:WINDIR\System32" $f) $dist -ErrorAction SilentlyContinue
+    }
+}
+& (Join-Path $repo "scripts\check-deps.ps1") -Dist $dist
 New-Item -ItemType Directory -Force (Join-Path $dist "licenses") | Out-Null
 Copy-Item LICENSE (Join-Path $dist "licenses\Waves-GPL-3.0.txt")
 Copy-Item README.md, THIRD_PARTY_NOTICES.md $dist
