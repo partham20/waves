@@ -40,6 +40,7 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 
 - **Lyrics online:** a song with no `.lrc` file gets its lyrics from [LRCLIB](https://lrclib.net) (only title, artist, album and length are sent), kept on your computer afterwards. Turn it off in Settings.
 - **Word-by-word lyrics:** `.lrc` files with word timings (`<mm:ss.xx>word`, "enhanced LRC") light up each word as it's sung.
+- **One window:** opening a file while Waves is running (Open with, or double-click) plays it in the open window. Start with `--new-window` for a second one.
 - **Installer:** `Waves-Setup-<version>.exe` installs for your user only (no administrator prompt), with a Start menu entry, an optional desktop shortcut and "Open with Waves" for music and video files. Uninstall from Windows Settings.
 
 ## Running on Windows

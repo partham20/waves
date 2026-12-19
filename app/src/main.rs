@@ -5,6 +5,7 @@
 mod media_keys;
 mod models;
 mod queue;
+mod single_instance;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -867,6 +868,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.iter().position(|a| a == "--smoke-test").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
     let files: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--") && Path::new(a).is_file()).map(PathBuf::from).collect();
 
+    // A Waves window is already open: give it the files and stop here.
+    let single = smoke_secs.is_none() && !args.iter().any(|a| a == "--new-window");
+    if single && single_instance::hand_over(&files) {
+        return Ok(());
+    }
+
     let ui = AppWindow::new()?;
     let engine = VlcEngine::new()?;
     ui.set_engine_version(engine.version().into());
@@ -1559,6 +1566,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+
+    if single {
+        let weak = ui.as_weak();
+        single_instance::listen(move |files| {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let list: Vec<SharedString> = files.iter().map(|f| f.to_string_lossy().into_owned().into()).collect();
+                    ui.invoke_open_paths_internal(ModelRc::new(VecModel::from(list)));
+                }
+            });
+        });
+    }
+    ui.on_open_paths_internal({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |list| {
+            let Some(ui) = weak.upgrade() else { return };
+            let files: Vec<PathBuf> = list.iter().map(|s| PathBuf::from(s.as_str())).filter(|p| p.is_file()).collect();
+            if !files.is_empty() {
+                app.borrow_mut().open_files(&ui, &files);
+                ui.set_page("now".into());
+            }
+            // Bring the window forward.
+            let _ = ui.show();
+        }
+    });
 
     // Media keys need the window on screen first.
     let media_timer = slint::Timer::default();

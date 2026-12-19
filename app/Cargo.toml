@@ -19,6 +19,7 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 rfd = "0.15"
 waves-library.workspace = true
 waves-online.workspace = true
+interprocess = "2"
 
 [build-dependencies]
 slint-build = "1.19"
