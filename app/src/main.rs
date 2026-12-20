@@ -2,6 +2,8 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[macro_use]
+mod log;
 mod media_keys;
 mod models;
 mod queue;
@@ -63,6 +65,11 @@ struct App {
     /// A web lookup that finished on a worker thread, waiting for the UI thread.
     stream_slot: StreamSlot,
     looking: bool,
+    /// Files next to songs that looked like videos but had no picture
+    /// (like an audio-only .webm left over from a download).
+    not_videos: std::collections::HashSet<PathBuf>,
+    /// A local video just opened: check by then that it shows a picture.
+    local_check: Option<(Instant, PathBuf)>,
     /// Playing the current song's video instead of the song.
     watching: bool,
     /// Where to seek once the newly opened media starts playing.
@@ -944,7 +951,7 @@ impl App {
 
     fn toast(&mut self, ui: &AppWindow, text: impl Into<SharedString>) {
         let text = text.into();
-        eprintln!("waves: {text}");
+        wlog!("{text}");
         self.last_message = text.to_string();
         ui.set_status_message(text);
         self.toast_until = Some(Instant::now() + Duration::from_secs(4));
@@ -975,12 +982,12 @@ impl App {
         self.looking = false;
         ui.set_video_busy(false);
         match &result {
-            Ok(s) => eprintln!(
-                "waves: lookup found \"{}\" (audio separate: {})",
+            Ok(s) => wlog!(
+                "lookup found \"{}\" (audio separate: {})",
                 s.title,
                 s.audio.is_some()
             ),
-            Err(e) => eprintln!("waves: lookup failed: {e}"),
+            Err(e) => wlog!("lookup failed: {e}"),
         }
         match (what, result) {
             (StreamFor::SongVideo(song), Ok(stream)) => {
@@ -1025,26 +1032,65 @@ impl App {
     /// Switches from the current song to its video, at the same moment.
     fn watch_video(&mut self, ui: &AppWindow) {
         let Some(track) = self.queue.current().cloned() else {
-            eprintln!("waves: watch video: nothing is playing");
+            wlog!("watch video: nothing is playing");
             return;
         };
-        if let Some(video) = find_video(&track.path) {
-            eprintln!("waves: watch video: local file {}", video.display());
+        if let Some(video) = self.local_video(&track.path) {
+            wlog!("watch video: local file {}", video.display());
             let pos = self.engine.position_ms();
-            if self.engine.open(&video).is_ok() {
-                self.engine.play();
-                self.pending_seek = Some(pos);
-                self.set_watching(ui, true);
+            match self.engine.open(&video) {
+                Ok(()) => {
+                    self.engine.play();
+                    self.pending_seek = Some(pos);
+                    self.set_watching(ui, true);
+                    self.local_check = Some((Instant::now() + Duration::from_secs(4), video));
+                }
+                Err(e) => {
+                    wlog!("watch video: couldn't open it: {e}");
+                    self.not_videos.insert(video);
+                    self.watch_video(ui);
+                }
             }
         } else if self.streams.contains_key(&path_key(&track.path)) {
-            eprintln!("waves: watch video: already found, starting it");
+            wlog!("watch video: already found, starting it");
             self.start_song_video(ui);
         } else if self.looking {
-            eprintln!("waves: watch video: a YouTube lookup is still running");
+            wlog!("watch video: a YouTube lookup is still running");
+            self.toast(ui, "Still looking on YouTube…");
         } else {
             let query = waves_online::song_search(&track.display_artist(), &track.display_title());
-            eprintln!("waves: watch video: looking up {query}");
+            wlog!("watch video: looking up {query}");
+            self.toast(ui, "Looking for the video on YouTube…");
             self.lookup(ui, query, StreamFor::SongVideo(track.path.clone()));
+        }
+    }
+
+    /// The video file next to a song, unless it turned out to have no picture.
+    fn local_video(&self, song: &Path) -> Option<PathBuf> {
+        find_video(song).filter(|v| !self.not_videos.contains(v))
+    }
+
+    /// A local video that shows no picture after a few seconds isn't a real
+    /// video: go back to the song and look on YouTube instead.
+    fn check_local_video(&mut self, ui: &AppWindow) {
+        let Some((when, video)) = self.local_check.clone() else {
+            return;
+        };
+        if Instant::now() < when {
+            return;
+        }
+        self.local_check = None;
+        if !self.watching || self.engine.has_video() {
+            return;
+        }
+        wlog!("watch video: {} has no picture", video.display());
+        self.not_videos.insert(video);
+        self.back_to_song(ui);
+        ui.set_song_video(if self.has_ytdlp { "online" } else { "" }.into());
+        if self.has_ytdlp {
+            self.watch_video(ui);
+        } else {
+            self.toast(ui, "The video file next to this song has no picture");
         }
     }
 
@@ -1053,10 +1099,10 @@ impl App {
             return;
         };
         let Some(stream) = self.streams.get(&path_key(&track.path)).cloned() else {
-            eprintln!("waves: start video: no stream for this song");
+            wlog!("start video: no stream for this song");
             return;
         };
-        eprintln!("waves: start video: opening the stream");
+        wlog!("start video: opening the stream");
         let pos = self.engine.position_ms();
         match self
             .engine
@@ -1140,10 +1186,11 @@ impl App {
         };
         self.watching = false;
         self.pending_seek = None;
+        self.local_check = None;
         ui.set_watching_video(false);
         let song_video = if is_web_link(&key) {
             ""
-        } else if find_video(&track.path).is_some() {
+        } else if self.local_video(&track.path).is_some() {
             "local"
         } else if self.has_ytdlp
             && waves_library::AUDIO_EXTENSIONS.iter().any(|e| {
@@ -1551,6 +1598,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_engine_version(engine.version().into());
 
     let paths = Paths::default_for_user();
+    if let Some(dir) = paths.database.parent() {
+        log::init(dir);
+    }
+    wlog!("Waves {} started", env!("CARGO_PKG_VERSION"));
     let lib = Library::open(&paths.database)?;
     let images = Rc::new(ImageCache::default());
     let liked = Rc::new(RefCell::new(lib.liked_paths().unwrap_or_default()));
@@ -1589,6 +1640,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         streams: HashMap::new(),
         stream_slot: Arc::default(),
         looking: false,
+        not_videos: Default::default(),
+        local_check: None,
         watching: false,
         pending_seek: None,
         watch_from: 0,
@@ -1855,7 +1908,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }));
     ui.on_watch_video(with_app!(ui, a, {
-        eprintln!("waves: video button pressed");
+        wlog!("video button pressed");
         a.watch_video(&ui);
     }));
     ui.on_back_to_song(with_app!(ui, a, {
@@ -2322,6 +2375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if ui.get_current_sung().as_str() != sung {
                     ui.set_current_sung(sung.into());
                 }
+                a.check_local_video(&ui);
                 // Go on to the next song when one ends (or can't be played).
                 if state != a.last_state {
                     a.last_state = state;

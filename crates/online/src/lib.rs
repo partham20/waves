@@ -120,6 +120,60 @@ pub fn song_search(artist: &str, title: &str) -> String {
 const FORMAT: &str =
     "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b";
 
+/// How long a lookup may take before Waves gives up on it.
+const LOOKUP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs a command like `Command::output`, but stops it after `limit`.
+fn output_within(
+    mut cmd: Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, OnlineError> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Read both pipes on their own threads so a full pipe can't stall yt-dlp.
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout.as_mut() {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(OnlineError::Failed(format!(
+                "yt-dlp took longer than {} seconds",
+                limit.as_secs()
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_thread.join().unwrap_or_default(),
+        stderr: err_thread.join().unwrap_or_default(),
+    })
+}
+
 /// Resolves a page address, or a `ytsearch1:` query, to playable streams.
 /// Blocks while yt-dlp runs (usually a few seconds), so call it off the UI thread.
 pub fn resolve(target: &str) -> Result<Stream, OnlineError> {
@@ -139,7 +193,7 @@ pub fn resolve(target: &str) -> Result<Stream, OnlineError> {
         .args(["--print", "urls"])
         .arg("--")
         .arg(target);
-    let out = cmd.output()?;
+    let out = output_within(cmd, LOOKUP_TIME_LIMIT)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err

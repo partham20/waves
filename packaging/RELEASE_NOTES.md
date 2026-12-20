@@ -16,6 +16,8 @@ The installer isn't signed yet, so Windows may warn about an unknown publisher: 
 - **Your look:** in Settings > Appearance, pick the Dark, Black or Light theme, an accent colour (or one from the album cover), text size and rounded or square corners.
 - **Search** shows songs, albums and artists together, and album, artist and playlist pages have a cover-coloured header.
 - A playing video keeps going in the Now playing panel while you browse.
+- **Fixed:** Watch the video did nothing when the file next to a song was audio only (like a leftover `.webm` from a download). Waves now notices and finds the video on YouTube instead, says when it's looking, and gives up on a lookup after a minute.
+- Narrow windows hide the Now playing panel so the page has room.
 
 ## What's in it
 
