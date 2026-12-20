@@ -194,7 +194,9 @@ jobs:
           $setup = (Get-ChildItem installer\*.exe)[0].FullName
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $setup $zip --title "Waves $ver" --notes-file packaging/RELEASE_NOTES.md
+            $pre = @()
+            if ($ver.Contains('-')) { $pre = @('--prerelease') }
+            gh release create $tag $setup $zip --title "Waves $ver" --notes-file packaging/RELEASE_NOTES.md @pre
           } else {
             gh release upload $tag $setup $zip --clobber
             gh release edit $tag --title "Waves $ver" --notes-file packaging/RELEASE_NOTES.md
