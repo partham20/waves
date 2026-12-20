@@ -974,6 +974,14 @@ impl App {
         };
         self.looking = false;
         ui.set_video_busy(false);
+        match &result {
+            Ok(s) => eprintln!(
+                "waves: lookup found \"{}\" (audio separate: {})",
+                s.title,
+                s.audio.is_some()
+            ),
+            Err(e) => eprintln!("waves: lookup failed: {e}"),
+        }
         match (what, result) {
             (StreamFor::SongVideo(song), Ok(stream)) => {
                 self.streams.insert(path_key(&song), stream);
@@ -1017,9 +1025,11 @@ impl App {
     /// Switches from the current song to its video, at the same moment.
     fn watch_video(&mut self, ui: &AppWindow) {
         let Some(track) = self.queue.current().cloned() else {
+            eprintln!("waves: watch video: nothing is playing");
             return;
         };
         if let Some(video) = find_video(&track.path) {
+            eprintln!("waves: watch video: local file {}", video.display());
             let pos = self.engine.position_ms();
             if self.engine.open(&video).is_ok() {
                 self.engine.play();
@@ -1027,9 +1037,13 @@ impl App {
                 self.set_watching(ui, true);
             }
         } else if self.streams.contains_key(&path_key(&track.path)) {
+            eprintln!("waves: watch video: already found, starting it");
             self.start_song_video(ui);
-        } else if !self.looking {
+        } else if self.looking {
+            eprintln!("waves: watch video: a YouTube lookup is still running");
+        } else {
             let query = waves_online::song_search(&track.display_artist(), &track.display_title());
+            eprintln!("waves: watch video: looking up {query}");
             self.lookup(ui, query, StreamFor::SongVideo(track.path.clone()));
         }
     }
@@ -1039,8 +1053,10 @@ impl App {
             return;
         };
         let Some(stream) = self.streams.get(&path_key(&track.path)).cloned() else {
+            eprintln!("waves: start video: no stream for this song");
             return;
         };
+        eprintln!("waves: start video: opening the stream");
         let pos = self.engine.position_ms();
         match self
             .engine
@@ -1839,6 +1855,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }));
     ui.on_watch_video(with_app!(ui, a, {
+        eprintln!("waves: video button pressed");
         a.watch_video(&ui);
     }));
     ui.on_back_to_song(with_app!(ui, a, {
@@ -2366,6 +2383,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         );
     }
+
+    // WAVES_TEST_WATCH_VIDEO=<seconds>: press "Watch the video" after that
+    // long, the same as the button (for checking YouTube from a console).
+    let _watch_timer = std::env::var("WAVES_TEST_WATCH_VIDEO")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|secs| {
+            let t = slint::Timer::default();
+            let weak = ui.as_weak();
+            t.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_secs(secs),
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_watch_video();
+                    }
+                },
+            );
+            t
+        });
 
     let _quit_timer = smoke_secs.map(|secs| {
         let t = slint::Timer::default();
