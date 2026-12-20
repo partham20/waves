@@ -13,7 +13,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::engine::{
-    AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo, VideoFrame, VideoSink,
+    AudioDevice, EngineError, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo,
+    VideoFrame, VideoSink,
 };
 
 /// Biggest picture we ask libVLC for; larger video is scaled down by libVLC.
@@ -53,13 +54,17 @@ impl VlcEngine {
     pub fn with_args(extra: &[&str]) -> Result<Self, EngineError> {
         // WAVES_VLC_LOG=1 prints libVLC's own log, for troubleshooting.
         let verbose = std::env::var_os("WAVES_VLC_LOG").is_some();
-        let args: Vec<CString> = ["--no-video-title-show", "--no-snapshot-preview", "--no-stats"]
-            .iter()
-            .copied()
-            .chain(if verbose { ["-vv"] } else { ["--quiet"] })
-            .chain(extra.iter().copied())
-            .map(|a| CString::new(a).unwrap())
-            .collect();
+        let args: Vec<CString> = [
+            "--no-video-title-show",
+            "--no-snapshot-preview",
+            "--no-stats",
+        ]
+        .iter()
+        .copied()
+        .chain(if verbose { ["-vv"] } else { ["--quiet"] })
+        .chain(extra.iter().copied())
+        .map(|a| CString::new(a).unwrap())
+        .collect();
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
         let instance = unsafe { ffi::libvlc_new(argv.len() as i32, argv.as_ptr()) };
         if instance.is_null() {
@@ -84,14 +89,28 @@ impl VlcEngine {
             has_video: AtomicBool::new(false),
             planes: Mutex::new(std::ptr::null_mut()),
         });
-        Ok(Self { instance, player, video })
+        Ok(Self {
+            instance,
+            player,
+            video,
+        })
     }
 
     fn install_video_callbacks(&self) {
         let opaque = Arc::as_ptr(&self.video) as *mut c_void;
         unsafe {
-            ffi::libvlc_video_set_callbacks(self.player, Some(video_lock), Some(video_unlock), Some(video_display), opaque);
-            ffi::libvlc_video_set_format_callbacks(self.player, Some(video_format), Some(video_cleanup));
+            ffi::libvlc_video_set_callbacks(
+                self.player,
+                Some(video_lock),
+                Some(video_unlock),
+                Some(video_display),
+                opaque,
+            );
+            ffi::libvlc_video_set_format_callbacks(
+                self.player,
+                Some(video_format),
+                Some(video_cleanup),
+            );
         }
     }
 }
@@ -128,7 +147,8 @@ impl MediaEngine for VlcEngine {
             return Err(EngineError::Open(url.to_string()));
         }
         unsafe {
-            if let Some(audio) = audio.and_then(|a| CString::new(format!(":input-slave={a}")).ok()) {
+            if let Some(audio) = audio.and_then(|a| CString::new(format!(":input-slave={a}")).ok())
+            {
                 ffi::libvlc_media_add_option(media, audio.as_ptr());
             }
             // Web streams: a bit more buffer, so a slow start doesn't stutter.
@@ -238,7 +258,9 @@ impl MediaEngine for VlcEngine {
     fn equalizer_info(&self) -> EqualizerInfo {
         unsafe {
             let bands = ffi::libvlc_audio_equalizer_get_band_count();
-            let band_hz = (0..bands).map(|i| ffi::libvlc_audio_equalizer_get_band_frequency(i)).collect();
+            let band_hz = (0..bands)
+                .map(|i| ffi::libvlc_audio_equalizer_get_band_frequency(i))
+                .collect();
             let presets = (0..ffi::libvlc_audio_equalizer_get_preset_count())
                 .filter_map(|p| {
                     let name = ffi::libvlc_audio_equalizer_get_preset_name(p);
@@ -248,7 +270,9 @@ impl MediaEngine for VlcEngine {
                     }
                     let values = Equalizer {
                         preamp: ffi::libvlc_audio_equalizer_get_preamp(eq),
-                        bands: (0..bands).map(|b| ffi::libvlc_audio_equalizer_get_amp_at_index(eq, b)).collect(),
+                        bands: (0..bands)
+                            .map(|b| ffi::libvlc_audio_equalizer_get_amp_at_index(eq, b))
+                            .collect(),
                     };
                     ffi::libvlc_audio_equalizer_release(eq);
                     Some((CStr::from_ptr(name).to_string_lossy().into_owned(), values))
@@ -279,7 +303,10 @@ impl MediaEngine for VlcEngine {
     }
 
     fn audio_devices(&mut self) -> Vec<AudioDevice> {
-        let mut out = vec![AudioDevice { id: String::new(), name: "System default".into() }];
+        let mut out = vec![AudioDevice {
+            id: String::new(),
+            name: "System default".into(),
+        }];
         unsafe {
             let list = ffi::libvlc_audio_output_device_enum(self.player);
             let mut node = list;
@@ -290,7 +317,9 @@ impl MediaEngine for VlcEngine {
                     let name = if d.psz_description.is_null() {
                         id.clone()
                     } else {
-                        CStr::from_ptr(d.psz_description).to_string_lossy().into_owned()
+                        CStr::from_ptr(d.psz_description)
+                            .to_string_lossy()
+                            .into_owned()
                     };
                     if !id.is_empty() && !out.iter().any(|o| o.id == id) {
                         out.push(AudioDevice { id, name });
@@ -308,12 +337,16 @@ impl MediaEngine for VlcEngine {
     fn set_audio_device(&mut self, id: &str) {
         // An empty id asks for the default device.
         if let Ok(c) = CString::new(id) {
-            unsafe { ffi::libvlc_audio_output_device_set(self.player, std::ptr::null(), c.as_ptr()) };
+            unsafe {
+                ffi::libvlc_audio_output_device_set(self.player, std::ptr::null(), c.as_ptr())
+            };
         }
     }
 
     fn version(&self) -> String {
-        unsafe { CStr::from_ptr(ffi::libvlc_get_version()) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(ffi::libvlc_get_version()) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -340,10 +373,16 @@ unsafe fn read_tracks(list: *mut ffi::libvlc_track_description_t) -> Vec<TrackIn
 /// A file:// URI for a local path, with the characters URIs don't allow escaped.
 fn file_uri(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
-    let mut out = String::from(if s.starts_with('/') { "file://" } else { "file:///" });
+    let mut out = String::from(if s.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -354,8 +393,14 @@ fn file_uri(path: &Path) -> String {
 mod tests {
     #[test]
     fn file_uris() {
-        assert_eq!(super::file_uri(std::path::Path::new("/a b/c.srt")), "file:///a%20b/c.srt");
-        assert_eq!(super::file_uri(std::path::Path::new("C:\\Movies\\x.srt")), "file:///C:/Movies/x.srt");
+        assert_eq!(
+            super::file_uri(std::path::Path::new("/a b/c.srt")),
+            "file:///a%20b/c.srt"
+        );
+        assert_eq!(
+            super::file_uri(std::path::Path::new("C:\\Movies\\x.srt")),
+            "file:///C:/Movies/x.srt"
+        );
     }
 }
 
@@ -407,7 +452,11 @@ unsafe extern "C" fn video_lock(opaque: *mut c_void, planes: *mut *mut c_void) -
     std::ptr::null_mut()
 }
 
-unsafe extern "C" fn video_unlock(opaque: *mut c_void, _picture: *mut c_void, _planes: *const *mut c_void) {
+unsafe extern "C" fn video_unlock(
+    opaque: *mut c_void,
+    _picture: *mut c_void,
+    _planes: *const *mut c_void,
+) {
     let ctx = &*(opaque as *const VideoContext);
     ctx.lock.force_unlock();
 }
@@ -420,7 +469,11 @@ unsafe extern "C" fn video_display(opaque: *mut c_void, _picture: *mut c_void) {
         if width == 0 {
             return;
         }
-        VideoFrame { width, height, rgba: Arc::new(ctx.buffer.lock().clone()) }
+        VideoFrame {
+            width,
+            height,
+            rgba: Arc::new(ctx.buffer.lock().clone()),
+        }
     };
     if let Some(sink) = ctx.sink.lock().as_ref() {
         sink(frame);

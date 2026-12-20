@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "m4v", "avi", "wmv"];
 
 fn is_video(p: &Path) -> bool {
-    p.extension().is_some_and(|e| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(&e.to_string_lossy())))
+    p.extension().is_some_and(|e| {
+        VIDEO_EXTENSIONS
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&e.to_string_lossy()))
+    })
 }
 
 /// The video file for a song, if there is one. Matches the name without
@@ -21,7 +25,11 @@ pub fn find_video(song: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| is_video(p) && p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem))
+        .filter(|p| {
+            is_video(p)
+                && p.file_stem()
+                    .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+        })
         .collect();
     found.sort();
     found.into_iter().next()
@@ -40,7 +48,10 @@ mod tests {
         assert_eq!(find_video(&song), None);
         std::fs::write(dir.join("city lights.MP4"), b"").unwrap();
         std::fs::write(dir.join("Other.mp4"), b"").unwrap();
-        assert_eq!(find_video(&song).unwrap().file_name().unwrap(), "city lights.MP4");
+        assert_eq!(
+            find_video(&song).unwrap().file_name().unwrap(),
+            "city lights.MP4"
+        );
         assert_eq!(find_video(&dir.join("city lights.MP4")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -16,18 +16,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
-use waves_library::{cover_tint, find_video, format_duration, Album, Library, Paths, Playlist, Sort, Track, TrackFilter};
-use waves_online::{is_web_link, Stream};
+use waves_library::{
+    cover_tint, find_video, format_duration, Album, Library, Paths, Playlist, Sort, Track,
+    TrackFilter,
+};
 use waves_lyrics::LyricsSync;
-use waves_player::{AudioDevice, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo, VideoFrame, VlcEngine};
+use waves_online::{is_web_link, Stream};
+use waves_player::{
+    AudioDevice, Equalizer, EqualizerInfo, MediaEngine, PlaybackState, TrackInfo, VideoFrame,
+    VlcEngine,
+};
 
-use models::{album_row, artist_row, ImageCache, SongModel};
+use models::{
+    album_card, album_key, artist_card, liked_card, playlist_card, ImageCache, SongModel,
+};
 use queue::{Queue, Repeat};
 
 slint::include_modules!();
 
 const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "mp4", "mkv", "avi", "mov", "webm", "wmv", "m4v", "mpg", "ts",
+    "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "mp4", "mkv", "avi", "mov", "webm",
+    "wmv", "m4v", "mpg", "ts",
 ];
 
 struct App {
@@ -37,6 +46,11 @@ struct App {
     images: Rc<ImageCache>,
     songs: Rc<SongModel>,
     detail: Rc<SongModel>,
+    search_results: Rc<SongModel>,
+    liked: Rc<RefCell<std::collections::HashSet<PathBuf>>>,
+    /// What the detail page shows: (kind, key), like ("album", "Name\u{1f}Artist").
+    detail_ctx: Option<(String, String)>,
+    library_filter: String,
     upcoming: Rc<SongModel>,
     tints: HashMap<PathBuf, slint::Color>,
     last_pointer: Instant,
@@ -101,6 +115,37 @@ fn path_key(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// Accent colours to choose from in Settings > Appearance.
+const ACCENTS: [(u8, u8, u8); 8] = [
+    (0x22, 0xD3, 0xEE), // cyan
+    (0x34, 0xD3, 0x99), // emerald
+    (0xA7, 0x8B, 0xFA), // violet
+    (0xF4, 0x72, 0xB6), // pink
+    (0xFB, 0x92, 0x3C), // orange
+    (0x60, 0xA5, 0xFA), // blue
+    (0xF8, 0x71, 0x71), // red
+    (0xFA, 0xCC, 0x15), // yellow
+];
+const TEXT_SCALES: [f32; 3] = [0.9, 1.0, 1.15];
+
+/// A dark cover tint made bright enough to use as the accent colour.
+fn bright_accent(c: slint::Color) -> slint::Color {
+    let (r, g, b) = (
+        c.red() as f32 / 255.0,
+        c.green() as f32 / 255.0,
+        c.blue() as f32 / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    if max - min < 0.05 {
+        return slint::Color::from_rgb_u8(0xD0, 0xD6, 0xDE);
+    }
+    // Stretch the channels so the strongest reaches about 95%, and lift the rest.
+    let k = 0.95 / max;
+    let lift = |v: f32| ((v * k) * 0.8 + 0.2).clamp(0.0, 1.0);
+    slint::Color::from_rgb_f32(lift(r), lift(g), lift(b))
+}
+
 const DEFAULT_TINT: slint::Color = slint::Color::from_rgb_u8(40, 48, 64);
 
 /// Opens the system file manager with the file selected.
@@ -108,11 +153,16 @@ fn show_in_folder(path: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -136,28 +186,313 @@ impl App {
         match self.lib.tracks(&filter) {
             Ok(tracks) => {
                 let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
-                ui.set_songs_summary(format!("{} songs · {}", tracks.len(), format_duration(total)).into());
+                ui.set_songs_summary(
+                    format!("{} songs · {}", tracks.len(), format_duration(total)).into(),
+                );
                 self.songs.set_tracks(tracks);
             }
             Err(e) => library_error(ui, e),
         }
         self.albums = self.lib.albums(None).unwrap_or_default();
         self.artists = self.lib.artists().unwrap_or_default();
-        let albums: Vec<AlbumRow> = self.albums.iter().map(|a| album_row(&self.images, a)).collect();
-        let artists: Vec<ArtistRow> = self.artists.iter().map(|a| artist_row(&self.images, a)).collect();
-        ui.set_albums(ModelRc::new(VecModel::from(albums)));
-        ui.set_artists(ModelRc::new(VecModel::from(artists)));
+        let albums: Vec<CardRow> = self
+            .albums
+            .iter()
+            .map(|a| album_card(&self.images, a))
+            .collect();
+        let artists: Vec<CardRow> = self
+            .artists
+            .iter()
+            .map(|a| artist_card(&self.images, a))
+            .collect();
+        ui.set_album_cards(ModelRc::new(VecModel::from(albums)));
+        ui.set_artist_cards(ModelRc::new(VecModel::from(artists)));
         self.reload_videos(ui);
         let count = self.lib.track_count().unwrap_or(0);
-        ui.set_library_empty(count == 0 && self.lib.folders().map(|f| f.is_empty()).unwrap_or(true));
-        let folders: Vec<SharedString> =
-            self.lib.folders().unwrap_or_default().iter().map(|f| f.to_string_lossy().into_owned().into()).collect();
+        ui.set_library_empty(
+            count == 0 && self.lib.folders().map(|f| f.is_empty()).unwrap_or(true),
+        );
+        let folders: Vec<SharedString> = self
+            .lib
+            .folders()
+            .unwrap_or_default()
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned().into())
+            .collect();
         ui.set_folders(ModelRc::new(VecModel::from(folders)));
         self.reload_playlists(ui);
-        self.songs.set_playing(self.queue.current().map(|t| t.path.as_path()));
+        self.songs
+            .set_playing(self.queue.current().map(|t| t.path.as_path()));
     }
 
-    fn show_detail(&mut self, ui: &AppWindow, kind: &str, title: String, subtitle: String, tracks: Vec<Track>, cover: Option<PathBuf>) {
+    // --- cards: library panel, home page, search ---------------------------
+
+    fn card_for(&self, kind: &str, key: &str) -> Option<CardRow> {
+        match kind {
+            "album" => self
+                .albums
+                .iter()
+                .find(|a| album_key(a) == key)
+                .map(|a| album_card(&self.images, a)),
+            "artist" => self
+                .artists
+                .iter()
+                .find(|a| a.name == key)
+                .map(|a| artist_card(&self.images, a)),
+            "playlist" => {
+                let id: i64 = key.parse().ok()?;
+                self.playlists
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| playlist_card(&self.images, p))
+            }
+            "liked" => Some(liked_card(self.liked.borrow().len())),
+            _ => None,
+        }
+    }
+
+    fn tracks_for(&self, kind: &str, key: &str) -> Vec<Track> {
+        match kind {
+            "album" => self
+                .albums
+                .iter()
+                .find(|a| album_key(a) == key)
+                .map(|a| {
+                    let f = TrackFilter {
+                        album: Some((a.name.clone(), a.artist.clone())),
+                        ..Default::default()
+                    };
+                    self.lib.tracks(&f).unwrap_or_default()
+                })
+                .unwrap_or_default(),
+            "artist" => {
+                let f = TrackFilter {
+                    artist: Some(key.to_string()),
+                    sort: Sort::Album,
+                    ..Default::default()
+                };
+                self.lib.tracks(&f).unwrap_or_default()
+            }
+            "playlist" => key
+                .parse()
+                .ok()
+                .map(|id| self.lib.playlist_tracks(id).unwrap_or_default())
+                .unwrap_or_default(),
+            "liked" => self.lib.liked_tracks().unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The library panel's list, for the chosen filter.
+    fn reload_library_panel(&self, ui: &AppWindow) {
+        let f = self.library_filter.as_str();
+        let mut items = Vec::new();
+        if f == "all" || f == "playlists" {
+            items.push(liked_card(self.liked.borrow().len()));
+            items.extend(
+                self.playlists
+                    .iter()
+                    .map(|p| playlist_card(&self.images, p)),
+            );
+        }
+        if f == "all" || f == "albums" {
+            items.extend(self.albums.iter().map(|a| album_card(&self.images, a)));
+        }
+        if f == "all" || f == "artists" {
+            items.extend(self.artists.iter().map(|a| artist_card(&self.images, a)));
+        }
+        ui.set_library_items(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// The home page: greeting, quick picks, what was played lately.
+    fn reload_home(&self, ui: &AppWindow) {
+        use chrono::Timelike;
+        let hour = chrono::Local::now().hour();
+        ui.set_greeting(
+            match hour {
+                5..=11 => "Good morning",
+                12..=16 => "Good afternoon",
+                _ => "Good evening",
+            }
+            .into(),
+        );
+        let recents: Vec<CardRow> = self
+            .lib
+            .recents(12)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(k, key)| self.card_for(k, key))
+            .collect();
+        // Quick picks: Liked Songs, then recent things, then playlists and albums.
+        let mut quick = vec![liked_card(self.liked.borrow().len())];
+        let fill = recents
+            .iter()
+            .cloned()
+            .chain(
+                self.playlists
+                    .iter()
+                    .map(|p| playlist_card(&self.images, p)),
+            )
+            .chain(self.albums.iter().map(|a| album_card(&self.images, a)));
+        for c in fill {
+            if quick.len() >= 8 {
+                break;
+            }
+            if !quick.iter().any(|q| q.kind == c.kind && q.key == c.key) {
+                quick.push(c);
+            }
+        }
+        let empty = self.lib.track_count().unwrap_or(0) == 0;
+        ui.set_quick_picks(ModelRc::new(VecModel::from(if empty {
+            Vec::new()
+        } else {
+            quick
+        })));
+        ui.set_home_recent(ModelRc::new(VecModel::from(recents)));
+        let pls: Vec<CardRow> = self
+            .playlists
+            .iter()
+            .map(|p| playlist_card(&self.images, p))
+            .collect();
+        ui.set_home_playlists(ModelRc::new(VecModel::from(pls)));
+    }
+
+    fn open_card(&mut self, ui: &AppWindow, kind: &str, key: &str) {
+        match kind {
+            "album" => {
+                if let Some(a) = self.albums.iter().find(|a| album_key(a) == key).cloned() {
+                    self.open_album(ui, a);
+                }
+            }
+            "artist" => {
+                if let Some(a) = self.artists.iter().find(|a| a.name == key).cloned() {
+                    self.open_artist(ui, a);
+                }
+            }
+            "playlist" => {
+                if let Ok(id) = key.parse() {
+                    self.show_playlist(ui, id);
+                }
+            }
+            "liked" => self.show_liked(ui),
+            _ => {}
+        }
+    }
+
+    fn play_card(&mut self, ui: &AppWindow, kind: &str, key: &str) {
+        let tracks = self.tracks_for(kind, key);
+        if tracks.is_empty() {
+            return;
+        }
+        let _ = self.lib.touch_recent(kind, key);
+        self.play_list(ui, tracks, 0);
+    }
+
+    fn show_liked(&mut self, ui: &AppWindow) {
+        let tracks = self.lib.liked_tracks().unwrap_or_default();
+        let subtitle = format!(
+            "{} {} · {}",
+            tracks.len(),
+            if tracks.len() == 1 { "song" } else { "songs" },
+            format_duration(tracks.iter().map(|t| t.duration_ms).sum())
+        );
+        self.show_detail(
+            ui,
+            ("liked", "liked"),
+            "PLAYLIST",
+            "Liked Songs".into(),
+            subtitle,
+            tracks,
+            None,
+        );
+        ui.set_detail_tint(slint::Color::from_rgb_u8(70, 60, 140));
+        ui.set_page("liked".into());
+    }
+
+    fn toggle_like(&mut self, ui: &AppWindow, path: &Path) {
+        let now = !self.liked.borrow().contains(path);
+        if self.lib.set_liked(path, now).is_err() {
+            return;
+        }
+        if now {
+            self.liked.borrow_mut().insert(path.to_path_buf());
+        } else {
+            self.liked.borrow_mut().remove(path);
+        }
+        for m in [
+            &self.songs,
+            &self.detail,
+            &self.upcoming,
+            &self.search_results,
+        ] {
+            m.song_changed(path);
+        }
+        if self.queue.current().is_some_and(|t| t.path == path) {
+            ui.set_track_liked(now);
+        }
+        if ui.get_page() == "liked" {
+            self.show_liked(ui);
+        }
+        self.reload_library_panel(ui);
+        self.toast(
+            ui,
+            if now {
+                "Added to Liked Songs"
+            } else {
+                "Removed from Liked Songs"
+            },
+        );
+    }
+
+    fn global_search(&self, ui: &AppWindow, text: &str) {
+        let q = text.trim().to_lowercase();
+        if q.is_empty() {
+            self.search_results.set_tracks(Vec::new());
+            ui.set_search_albums(ModelRc::default());
+            ui.set_search_artists(ModelRc::default());
+            return;
+        }
+        let f = TrackFilter {
+            search: Some(q.clone()),
+            sort: Sort::Title,
+            ..Default::default()
+        };
+        let mut songs = self.lib.tracks(&f).unwrap_or_default();
+        songs.truncate(6);
+        self.search_results.set_tracks(songs);
+        self.search_results
+            .set_playing(self.queue.current().map(|t| t.path.as_path()));
+        let albums: Vec<CardRow> = self
+            .albums
+            .iter()
+            .filter(|a| a.name.to_lowercase().contains(&q) || a.artist.to_lowercase().contains(&q))
+            .take(12)
+            .map(|a| album_card(&self.images, a))
+            .collect();
+        let artists: Vec<CardRow> = self
+            .artists
+            .iter()
+            .filter(|a| a.name.to_lowercase().contains(&q))
+            .take(12)
+            .map(|a| artist_card(&self.images, a))
+            .collect();
+        ui.set_search_albums(ModelRc::new(VecModel::from(albums)));
+        ui.set_search_artists(ModelRc::new(VecModel::from(artists)));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_detail(
+        &mut self,
+        ui: &AppWindow,
+        ctx: (&str, &str),
+        kind: &str,
+        title: String,
+        subtitle: String,
+        tracks: Vec<Track>,
+        cover: Option<PathBuf>,
+    ) {
+        self.detail_ctx = Some((ctx.0.to_string(), ctx.1.to_string()));
+        ui.set_detail_key(format!("{}:{}", ctx.0, ctx.1).into());
         let image = self.images.get(cover.as_deref());
         ui.set_detail_kind(kind.into());
         ui.set_detail_title(title.into());
@@ -166,11 +501,16 @@ impl App {
         ui.set_detail_cover(image.unwrap_or_default());
         ui.set_detail_tint(self.tint(cover.as_deref()));
         self.detail.set_tracks(tracks);
-        self.detail.set_playing(self.queue.current().map(|t| t.path.as_path()));
+        self.detail
+            .set_playing(self.queue.current().map(|t| t.path.as_path()));
     }
 
     fn reload_videos(&mut self, ui: &AppWindow) {
-        let filter = TrackFilter { videos: true, sort: Sort::Title, ..Default::default() };
+        let filter = TrackFilter {
+            videos: true,
+            sort: Sort::Title,
+            ..Default::default()
+        };
         self.videos = self.lib.tracks(&filter).unwrap_or_default();
         let rows: Vec<VideoRow> = self
             .videos
@@ -204,7 +544,11 @@ impl App {
                 let lib = Library::open(&db).ok()?;
                 let todo: Vec<PathBuf> = {
                     let mut tried = tried.lock().unwrap();
-                    lib.videos_without_thumbnail().ok()?.into_iter().filter(|p| tried.insert(p.clone())).collect()
+                    lib.videos_without_thumbnail()
+                        .ok()?
+                        .into_iter()
+                        .filter(|p| tried.insert(p.clone()))
+                        .collect()
                 };
                 if todo.is_empty() {
                     return Some(());
@@ -217,7 +561,8 @@ impl App {
                     }
                     let Some(frame) = frame else { continue };
                     let file = waves_library::thumbnail_path(&covers, video);
-                    if waves_library::save_thumbnail(&frame.rgba, frame.width, frame.height, &file) {
+                    if waves_library::save_thumbnail(&frame.rgba, frame.width, frame.height, &file)
+                    {
                         let _ = lib.set_cover(video, &file);
                     }
                     if n % 4 == 3 || n + 1 == todo.len() {
@@ -238,16 +583,26 @@ impl App {
 
     fn reload_playlists(&mut self, ui: &AppWindow) {
         self.playlists = self.lib.playlists().unwrap_or_default();
-        let names: Vec<SharedString> = self.playlists.iter().map(|p| p.name.clone().into()).collect();
+        let names: Vec<SharedString> = self
+            .playlists
+            .iter()
+            .map(|p| p.name.clone().into())
+            .collect();
         ui.set_playlist_names(ModelRc::new(VecModel::from(names)));
-        let current = self.open_playlist.and_then(|id| self.playlists.iter().position(|p| p.id == id));
+        let current = self
+            .open_playlist
+            .and_then(|id| self.playlists.iter().position(|p| p.id == id));
         ui.set_current_playlist(current.map(|i| i as i32).unwrap_or(-1));
+        self.reload_library_panel(ui);
+        self.reload_home(ui);
     }
 
     fn show_playlist(&mut self, ui: &AppWindow, id: i64) {
         self.open_playlist = Some(id);
         self.reload_playlists(ui);
-        let Some(pl) = self.playlists.iter().find(|p| p.id == id).cloned() else { return };
+        let Some(pl) = self.playlists.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
         let tracks = self.lib.playlist_tracks(id).unwrap_or_default();
         let subtitle = format!(
             "{} {} · {}",
@@ -255,7 +610,15 @@ impl App {
             if tracks.len() == 1 { "song" } else { "songs" },
             format_duration(tracks.iter().map(|t| t.duration_ms).sum())
         );
-        self.show_detail(ui, "PLAYLIST", pl.name.clone(), subtitle, tracks, pl.cover.clone());
+        self.show_detail(
+            ui,
+            ("playlist", &id.to_string()),
+            "PLAYLIST",
+            pl.name.clone(),
+            subtitle,
+            tracks,
+            pl.cover.clone(),
+        );
         ui.set_page("playlist".into());
     }
 
@@ -272,9 +635,18 @@ impl App {
     fn add_to_playlist(&mut self, ui: &AppWindow, id: i64, paths: &[PathBuf]) {
         match self.lib.add_to_playlist(id, paths) {
             Ok(()) => {
-                let name = self.playlists.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                let name = self
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
                 self.refresh_open_playlist(ui);
-                let what = if paths.len() == 1 { "Added".to_string() } else { format!("Added {} songs", paths.len()) };
+                let what = if paths.len() == 1 {
+                    "Added".to_string()
+                } else {
+                    format!("Added {} songs", paths.len())
+                };
                 self.toast(ui, format!("{what} to {name}"));
             }
             Err(e) => library_error(ui, e),
@@ -300,7 +672,13 @@ impl App {
                 Ok(id) => {
                     self.reload_playlists(ui);
                     let paths: Vec<PathBuf> = if kind == "save-queue" {
-                        self.queue.current().into_iter().cloned().chain(self.queue.upcoming()).map(|t| t.path).collect()
+                        self.queue
+                            .current()
+                            .into_iter()
+                            .cloned()
+                            .chain(self.queue.upcoming())
+                            .map(|t| t.path)
+                            .collect()
                     } else {
                         self.pending_add.take().into_iter().collect()
                     };
@@ -324,7 +702,10 @@ impl App {
             return LyricsSync::default();
         }
         let found = waves_library::lyrics_cache_path(&self.paths.lyrics, &track.path, true);
-        if let Some(l) = std::fs::read_to_string(&found).ok().and_then(|t| LyricsSync::from_text(&t)) {
+        if let Some(l) = std::fs::read_to_string(&found)
+            .ok()
+            .and_then(|t| LyricsSync::from_text(&t))
+        {
             return l;
         }
         let none = waves_library::lyrics_cache_path(&self.paths.lyrics, &track.path, false);
@@ -338,8 +719,13 @@ impl App {
         ui.set_lyrics_status("Looking for lyrics online…".into());
         let slot = self.lyrics_slot.clone();
         let weak = ui.as_weak();
-        let (artist, title, album, dur, song) =
-            (track.display_artist(), track.title.clone(), track.album.clone(), track.duration_ms, track.path.clone());
+        let (artist, title, album, dur, song) = (
+            track.display_artist(),
+            track.title.clone(),
+            track.album.clone(),
+            track.duration_ms,
+            track.path.clone(),
+        );
         std::thread::spawn(move || {
             let text = match waves_online::lrclib::find(&artist, &title, &album, dur) {
                 Ok(Some(l)) => {
@@ -366,7 +752,9 @@ impl App {
     }
 
     fn lyrics_ready(&mut self, ui: &AppWindow) {
-        let Some((song, text)) = self.lyrics_slot.lock().unwrap().take() else { return };
+        let Some((song, text)) = self.lyrics_slot.lock().unwrap().take() else {
+            return;
+        };
         if self.queue.current().map(|t| &t.path) != Some(&song) {
             return;
         }
@@ -378,7 +766,15 @@ impl App {
     }
 
     fn show_lyrics(&self, ui: &AppWindow) {
-        let rows: Vec<LyricRow> = self.lyrics.lyrics.lines.iter().map(|l| LyricRow { text: l.text.clone().into() }).collect();
+        let rows: Vec<LyricRow> = self
+            .lyrics
+            .lyrics
+            .lines
+            .iter()
+            .map(|l| LyricRow {
+                text: l.text.clone().into(),
+            })
+            .collect();
         ui.set_lyrics(ModelRc::new(VecModel::from(rows)));
         ui.set_plain_lyrics(self.lyrics.plain.clone().unwrap_or_default().into());
         ui.set_current_line(-1);
@@ -386,9 +782,13 @@ impl App {
     }
 
     fn tint(&mut self, cover: Option<&Path>) -> slint::Color {
-        let Some(path) = cover else { return DEFAULT_TINT };
+        let Some(path) = cover else {
+            return DEFAULT_TINT;
+        };
         *self.tints.entry(path.to_path_buf()).or_insert_with(|| {
-            cover_tint(path).map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or(DEFAULT_TINT)
+            cover_tint(path)
+                .map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b))
+                .unwrap_or(DEFAULT_TINT)
         })
     }
 
@@ -397,20 +797,53 @@ impl App {
     }
 
     fn open_album(&mut self, ui: &AppWindow, album: Album) {
-        let filter = TrackFilter { album: Some((album.name.clone(), album.artist.clone())), ..Default::default() };
+        let filter = TrackFilter {
+            album: Some((album.name.clone(), album.artist.clone())),
+            ..Default::default()
+        };
         let tracks = self.lib.tracks(&filter).unwrap_or_default();
         let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
-        let year = if album.year > 0 { format!(" · {}", album.year) } else { String::new() };
-        let subtitle = format!("{}{} · {} songs · {}", album.artist, year, tracks.len(), format_duration(total));
-        self.show_detail(ui, "ALBUM", album.name.clone(), subtitle, tracks, album.cover.clone());
+        let year = if album.year > 0 {
+            format!(" · {}", album.year)
+        } else {
+            String::new()
+        };
+        let subtitle = format!(
+            "{}{} · {} songs · {}",
+            album.artist,
+            year,
+            tracks.len(),
+            format_duration(total)
+        );
+        self.show_detail(
+            ui,
+            ("album", &album_key(&album)),
+            "ALBUM",
+            album.name.clone(),
+            subtitle,
+            tracks,
+            album.cover.clone(),
+        );
         ui.set_page("album".into());
     }
 
     fn open_artist(&mut self, ui: &AppWindow, artist: waves_library::Artist) {
-        let filter = TrackFilter { artist: Some(artist.name.clone()), sort: Sort::Album, ..Default::default() };
+        let filter = TrackFilter {
+            artist: Some(artist.name.clone()),
+            sort: Sort::Album,
+            ..Default::default()
+        };
         let tracks = self.lib.tracks(&filter).unwrap_or_default();
         let subtitle = format!("{} albums · {} songs", artist.album_count, tracks.len());
-        self.show_detail(ui, "ARTIST", artist.name.clone(), subtitle, tracks, artist.cover.clone());
+        self.show_detail(
+            ui,
+            ("artist", &artist.name),
+            "ARTIST",
+            artist.name.clone(),
+            subtitle,
+            tracks,
+            artist.cover.clone(),
+        );
         ui.set_page("artist".into());
     }
 
@@ -420,16 +853,30 @@ impl App {
             "songs" => self.songs.track(i),
             "detail" => self.detail.track(i),
             "queue" => self.upcoming.track(i),
+            "search" => self.search_results.track(i),
             _ => None,
         };
         let Some(track) = track else { return };
         match action {
+            "play" => {
+                // A song picked from search plays on its own.
+                self.play_list(ui, vec![track], 0);
+            }
+            "like" => self.toggle_like(ui, &track.path),
             "play-next" | "add" => {
-                let start = if action == "add" { self.queue.add(track.clone()) } else { self.queue.play_next(track.clone()) };
+                let start = if action == "add" {
+                    self.queue.add(track.clone())
+                } else {
+                    self.queue.play_next(track.clone())
+                };
                 if start {
                     self.play_current(ui);
                 } else {
-                    let msg = if action == "add" { "Added to the queue" } else { "Plays next" };
+                    let msg = if action == "add" {
+                        "Added to the queue"
+                    } else {
+                        "Plays next"
+                    };
                     self.toast(ui, format!("{msg}: {}", track.display_title()));
                 }
                 self.refresh_queue();
@@ -443,16 +890,26 @@ impl App {
                 let found = self
                     .albums
                     .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case(&track.album) && a.artist.eq_ignore_ascii_case(&owner))
+                    .find(|a| {
+                        a.name.eq_ignore_ascii_case(&track.album)
+                            && a.artist.eq_ignore_ascii_case(&owner)
+                    })
                     .cloned();
                 match found {
                     Some(album) => self.open_album(ui, album),
-                    None => ui.set_status_message("This song isn't on an album in your library".into()),
+                    None => {
+                        ui.set_status_message("This song isn't on an album in your library".into())
+                    }
                 }
             }
             "artist" => {
                 let owner = track.album_owner().to_string();
-                match self.artists.iter().find(|a| a.name.eq_ignore_ascii_case(&owner)).cloned() {
+                match self
+                    .artists
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(&owner))
+                    .cloned()
+                {
                     Some(artist) => self.open_artist(ui, artist),
                     None => ui.set_status_message("This artist isn't in your library".into()),
                 }
@@ -507,7 +964,9 @@ impl App {
     }
 
     fn stream_ready(&mut self, ui: &AppWindow) {
-        let Some((what, result)) = self.stream_slot.lock().unwrap().take() else { return };
+        let Some((what, result)) = self.stream_slot.lock().unwrap().take() else {
+            return;
+        };
         self.looking = false;
         ui.set_video_busy(false);
         match (what, result) {
@@ -518,18 +977,28 @@ impl App {
                     self.start_song_video(ui);
                 }
             }
-            (StreamFor::SongVideo(_), Err(e)) => self.toast(ui, format!("Couldn't find the video: {e}")),
+            (StreamFor::SongVideo(_), Err(e)) => {
+                self.toast(ui, format!("Couldn't find the video: {e}"))
+            }
             (StreamFor::Link(link), result) => {
                 let track = match &result {
                     Ok(s) => Track {
-                        title: if s.title.is_empty() { link.clone() } else { s.title.clone() },
+                        title: if s.title.is_empty() {
+                            link.clone()
+                        } else {
+                            s.title.clone()
+                        },
                         artist: s.uploader.clone(),
                         duration_ms: s.duration_ms,
                         path: PathBuf::from(&link),
                         ..Default::default()
                     },
                     // Not something yt-dlp knows: libVLC may still play the address itself.
-                    Err(_) => Track { title: link.clone(), path: PathBuf::from(&link), ..Default::default() },
+                    Err(_) => Track {
+                        title: link.clone(),
+                        path: PathBuf::from(&link),
+                        ..Default::default()
+                    },
                 };
                 if let Ok(s) = result {
                     self.streams.insert(link, s);
@@ -542,7 +1011,9 @@ impl App {
 
     /// Switches from the current song to its video, at the same moment.
     fn watch_video(&mut self, ui: &AppWindow) {
-        let Some(track) = self.queue.current().cloned() else { return };
+        let Some(track) = self.queue.current().cloned() else {
+            return;
+        };
         if let Some(video) = find_video(&track.path) {
             let pos = self.engine.position_ms();
             if self.engine.open(&video).is_ok() {
@@ -559,10 +1030,17 @@ impl App {
     }
 
     fn start_song_video(&mut self, ui: &AppWindow) {
-        let Some(track) = self.queue.current() else { return };
-        let Some(stream) = self.streams.get(&path_key(&track.path)).cloned() else { return };
+        let Some(track) = self.queue.current() else {
+            return;
+        };
+        let Some(stream) = self.streams.get(&path_key(&track.path)).cloned() else {
+            return;
+        };
         let pos = self.engine.position_ms();
-        match self.engine.open_location(&stream.video, stream.audio.as_deref()) {
+        match self
+            .engine
+            .open_location(&stream.video, stream.audio.as_deref())
+        {
             Ok(()) => {
                 self.engine.play();
                 self.pending_seek = Some(pos);
@@ -573,7 +1051,9 @@ impl App {
     }
 
     fn back_to_song(&mut self, ui: &AppWindow) {
-        let Some(track) = self.queue.current().cloned() else { return };
+        let Some(track) = self.queue.current().cloned() else {
+            return;
+        };
         let pos = match self.engine.position_ms() {
             0 => self.watch_from,
             p => p,
@@ -597,14 +1077,21 @@ impl App {
     fn open_link(&mut self, ui: &AppWindow, link: &str) {
         let link = link.trim().to_string();
         if !is_web_link(&link) {
-            self.toast(ui, "That doesn't look like a web link (it should start with https://)");
+            self.toast(
+                ui,
+                "That doesn't look like a web link (it should start with https://)",
+            );
             return;
         }
         if self.has_ytdlp {
             self.toast(ui, "Opening the link…");
             self.lookup(ui, link.clone(), StreamFor::Link(link));
         } else {
-            let track = Track { title: link.clone(), path: PathBuf::from(&link), ..Default::default() };
+            let track = Track {
+                title: link.clone(),
+                path: PathBuf::from(&link),
+                ..Default::default()
+            };
             self.play_list(ui, vec![track], 0);
             ui.set_page("now".into());
         }
@@ -618,7 +1105,9 @@ impl App {
     }
 
     fn play_current(&mut self, ui: &AppWindow) {
-        let Some(track) = self.queue.current().cloned() else { return };
+        let Some(track) = self.queue.current().cloned() else {
+            return;
+        };
         let key = path_key(&track.path);
         let opened = if is_web_link(&key) {
             match self.streams.get(&key) {
@@ -635,9 +1124,14 @@ impl App {
             ""
         } else if find_video(&track.path).is_some() {
             "local"
-        } else if self.has_ytdlp && waves_library::AUDIO_EXTENSIONS.iter().any(|e| {
-            track.path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))
-        }) {
+        } else if self.has_ytdlp
+            && waves_library::AUDIO_EXTENSIONS.iter().any(|e| {
+                track
+                    .path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(e))
+            })
+        {
             "online"
         } else {
             ""
@@ -665,8 +1159,19 @@ impl App {
         ui.set_track_has_cover(cover.is_some());
         ui.set_track_cover(cover.unwrap_or_default());
         ui.set_tint(self.tint(track.cover.as_deref()));
+        ui.set_track_liked(self.liked.borrow().contains(&track.path));
+        self.search_results.set_playing(Some(&track.path));
+        if self.accent_from_cover(ui) {
+            self.apply_theme(ui);
+        }
         if let Some(m) = &mut self.media {
-            m.set_track(&track.display_title(), &track.display_artist(), &track.album, track.cover.as_deref(), track.duration_ms);
+            m.set_track(
+                &track.display_title(),
+                &track.display_artist(),
+                &track.album,
+                track.cover.as_deref(),
+                track.duration_ms,
+            );
         }
 
         ui.set_lyrics_status(SharedString::new());
@@ -690,9 +1195,32 @@ impl App {
     fn open_files(&mut self, ui: &AppWindow, paths: &[PathBuf]) {
         let tracks: Vec<Track> = paths
             .iter()
-            .map(|p| self.lib.track_by_path(p).ok().flatten().unwrap_or_else(|| waves_library::read_track(p)))
+            .map(|p| {
+                self.lib
+                    .track_by_path(p)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| waves_library::read_track(p))
+            })
             .collect();
         self.play_list(ui, tracks, 0);
+    }
+
+    fn accent_from_cover(&self, ui: &AppWindow) -> bool {
+        ui.get_accent_choice() as usize >= ACCENTS.len()
+    }
+
+    /// Turns the Appearance choices into Theme values.
+    fn apply_theme(&self, ui: &AppWindow) {
+        let theme = ui.global::<Theme>();
+        let choice = ui.get_accent_choice().max(0) as usize;
+        let accent = match ACCENTS.get(choice) {
+            Some(&(r, g, b)) => slint::Color::from_rgb_u8(r, g, b),
+            None => bright_accent(ui.get_tint()),
+        };
+        theme.set_accent(accent);
+        let size = ui.get_text_size_choice().clamp(0, 2) as usize;
+        theme.set_scale(TEXT_SCALES[size]);
     }
 
     fn mark_settings(&mut self) {
@@ -707,7 +1235,13 @@ impl App {
             Repeat::One => "one",
         };
         let bands: Vec<String> = self.eq.bands.iter().map(|b| format!("{b:.1}")).collect();
-        let eq = format!("{}|{:.1}|{}|{}", self.eq_on as u8, self.eq.preamp, bands.join(","), self.eq_preset);
+        let eq = format!(
+            "{}|{:.1}|{}|{}",
+            self.eq_on as u8,
+            self.eq.preamp,
+            bands.join(","),
+            self.eq_preset
+        );
         let pairs = [
             ("volume", format!("{:.0}", ui.get_volume())),
             ("shuffle", (self.queue.shuffle() as u8).to_string()),
@@ -715,6 +1249,18 @@ impl App {
             ("equalizer", eq),
             ("audio_device", self.device.clone()),
             ("online_lyrics", (self.online_lyrics as u8).to_string()),
+            ("theme_mode", ui.global::<Theme>().get_mode().to_string()),
+            ("accent", ui.get_accent_choice().to_string()),
+            ("text_size", ui.get_text_size_choice().to_string()),
+            (
+                "rounded",
+                (ui.global::<Theme>().get_rounded() as u8).to_string(),
+            ),
+            (
+                "cover_colours",
+                (ui.global::<Theme>().get_cover_colours() as u8).to_string(),
+            ),
+            ("right_panel", (ui.get_right_panel() as u8).to_string()),
         ];
         let _ = self.lib.transaction(|lib| {
             for (k, v) in &pairs {
@@ -726,15 +1272,32 @@ impl App {
 
     /// Restores volume, shuffle, repeat, equalizer and output from last time.
     fn load_settings(&mut self, ui: &AppWindow) {
-        let saved: HashMap<&str, String> = ["volume", "shuffle", "repeat", "equalizer", "audio_device", "online_lyrics"]
-            .into_iter()
-            .filter_map(|k| self.lib.setting(k).ok().flatten().map(|v| (k, v)))
-            .collect();
+        let saved: HashMap<&str, String> = [
+            "volume",
+            "shuffle",
+            "repeat",
+            "equalizer",
+            "audio_device",
+            "online_lyrics",
+            "theme_mode",
+            "accent",
+            "text_size",
+            "rounded",
+            "cover_colours",
+            "right_panel",
+        ]
+        .into_iter()
+        .filter_map(|k| self.lib.setting(k).ok().flatten().map(|v| (k, v)))
+        .collect();
         let get = |k: &str| saved.get(k).cloned();
-        let volume = get("volume").and_then(|v| v.parse::<f32>().ok()).unwrap_or(80.0).clamp(0.0, 100.0);
+        let volume = get("volume")
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(80.0)
+            .clamp(0.0, 100.0);
         ui.set_volume(volume);
         self.engine.set_volume(volume.round() as u32);
-        self.queue.set_shuffle(get("shuffle").as_deref() == Some("1"));
+        self.queue
+            .set_shuffle(get("shuffle").as_deref() == Some("1"));
         self.queue.repeat = match get("repeat").as_deref() {
             Some("all") => Repeat::All,
             Some("one") => Repeat::One,
@@ -744,7 +1307,10 @@ impl App {
 
         self.eq_info = self.engine.equalizer_info();
         let n = self.eq_info.band_hz.len();
-        self.eq = Equalizer { preamp: 0.0, bands: vec![0.0; n] };
+        self.eq = Equalizer {
+            preamp: 0.0,
+            bands: vec![0.0; n],
+        };
         if let Some(saved) = get("equalizer") {
             let parts: Vec<&str> = saved.split('|').collect();
             if parts.len() == 4 {
@@ -758,13 +1324,26 @@ impl App {
             }
         }
         // "Custom" first: what the sliders show after you move one.
-        let names: Vec<SharedString> =
-            std::iter::once("Custom".into()).chain(self.eq_info.presets.iter().map(|(name, _)| name.clone().into())).collect();
+        let names: Vec<SharedString> = std::iter::once("Custom".into())
+            .chain(
+                self.eq_info
+                    .presets
+                    .iter()
+                    .map(|(name, _)| name.clone().into()),
+            )
+            .collect();
         let labels: Vec<SharedString> = self
             .eq_info
             .band_hz
             .iter()
-            .map(|&hz| if hz >= 1000.0 { format!("{}K", (hz / 1000.0).round()) } else { format!("{}", hz.round()) }.into())
+            .map(|&hz| {
+                if hz >= 1000.0 {
+                    format!("{}K", (hz / 1000.0).round())
+                } else {
+                    format!("{}", hz.round())
+                }
+                .into()
+            })
             .collect();
         ui.set_eq_presets(ModelRc::new(VecModel::from(names)));
         ui.set_eq_band_labels(ModelRc::new(VecModel::from(labels)));
@@ -773,6 +1352,34 @@ impl App {
         self.show_eq(ui);
         self.apply_eq();
 
+        let accents: Vec<slint::Color> = ACCENTS
+            .iter()
+            .map(|&(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
+            .collect();
+        ui.set_accent_colours(ModelRc::new(VecModel::from(accents)));
+        let theme = ui.global::<Theme>();
+        theme.set_mode(
+            get("theme_mode")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+                .clamp(0, 2),
+        );
+        theme.set_rounded(get("rounded").as_deref() != Some("0"));
+        theme.set_cover_colours(get("cover_colours").as_deref() != Some("0"));
+        ui.set_accent_choice(
+            get("accent")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+                .clamp(0, ACCENTS.len() as i32),
+        );
+        ui.set_text_size_choice(
+            get("text_size")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+                .clamp(0, 2),
+        );
+        ui.set_right_panel(get("right_panel").as_deref() != Some("0"));
+        self.apply_theme(ui);
         self.online_lyrics = get("online_lyrics").as_deref() != Some("0");
         ui.set_online_lyrics(self.online_lyrics);
         self.device = get("audio_device").unwrap_or_default();
@@ -793,7 +1400,11 @@ impl App {
         self.devices = self.engine.audio_devices();
         let names: Vec<SharedString> = self.devices.iter().map(|d| d.name.clone().into()).collect();
         ui.set_audio_devices(ModelRc::new(VecModel::from(names)));
-        let index = self.devices.iter().position(|d| d.id == self.device).unwrap_or(0);
+        let index = self
+            .devices
+            .iter()
+            .position(|d| d.id == self.device)
+            .unwrap_or(0);
         ui.set_audio_device_index(index as i32);
     }
 
@@ -802,14 +1413,30 @@ impl App {
         self.audio_tracks = self.engine.audio_tracks();
         self.subtitle_tracks = self.engine.subtitle_tracks();
         let names = |v: &[TrackInfo]| -> ModelRc<SharedString> {
-            ModelRc::new(VecModel::from(v.iter().map(|t| SharedString::from(t.name.as_str())).collect::<Vec<_>>()))
+            ModelRc::new(VecModel::from(
+                v.iter()
+                    .map(|t| SharedString::from(t.name.as_str()))
+                    .collect::<Vec<_>>(),
+            ))
         };
         ui.set_audio_tracks(names(&self.audio_tracks));
         ui.set_subtitle_tracks(names(&self.subtitle_tracks));
         let cur = self.engine.audio_track();
-        ui.set_audio_track_index(self.audio_tracks.iter().position(|t| t.id == cur).map(|i| i as i32).unwrap_or(-1));
+        ui.set_audio_track_index(
+            self.audio_tracks
+                .iter()
+                .position(|t| t.id == cur)
+                .map(|i| i as i32)
+                .unwrap_or(-1),
+        );
         let cur = self.engine.subtitle_track();
-        ui.set_subtitle_track_index(self.subtitle_tracks.iter().position(|t| t.id == cur).map(|i| i as i32).unwrap_or(-1));
+        ui.set_subtitle_track_index(
+            self.subtitle_tracks
+                .iter()
+                .position(|t| t.id == cur)
+                .map(|i| i as i32)
+                .unwrap_or(-1),
+        );
     }
 
     fn sync_ui_flags(&self, ui: &AppWindow) {
@@ -864,9 +1491,16 @@ fn start_scan(app: &Rc<RefCell<App>>, ui: &AppWindow) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // --smoke-test <seconds>: run, then quit and report (used by CI).
-    let smoke_secs: Option<u64> =
-        args.iter().position(|a| a == "--smoke-test").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
-    let files: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--") && Path::new(a).is_file()).map(PathBuf::from).collect();
+    let smoke_secs: Option<u64> = args
+        .iter()
+        .position(|a| a == "--smoke-test")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok());
+    let files: Vec<PathBuf> = args
+        .iter()
+        .filter(|a| !a.starts_with("--") && Path::new(a).is_file())
+        .map(PathBuf::from)
+        .collect();
 
     // A Waves window is already open: give it the files and stop here.
     let single = smoke_secs.is_none() && !args.iter().any(|a| a == "--new-window");
@@ -881,12 +1515,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::default_for_user();
     let lib = Library::open(&paths.database)?;
     let images = Rc::new(ImageCache::default());
-    let songs = SongModel::new(images.clone());
-    let detail = SongModel::new(images.clone());
-    let upcoming = SongModel::new(images.clone());
-    ui.set_upcoming(ModelRc::from(upcoming.clone() as Rc<dyn Model<Data = SongRow>>));
+    let liked = Rc::new(RefCell::new(lib.liked_paths().unwrap_or_default()));
+    let songs = SongModel::new(images.clone(), liked.clone());
+    let detail = SongModel::new(images.clone(), liked.clone());
+    let upcoming = SongModel::new(images.clone(), liked.clone());
+    let search_results = SongModel::new(images.clone(), liked.clone());
+    ui.set_search_songs(ModelRc::from(
+        search_results.clone() as Rc<dyn Model<Data = SongRow>>
+    ));
+    ui.set_upcoming(ModelRc::from(
+        upcoming.clone() as Rc<dyn Model<Data = SongRow>>
+    ));
     ui.set_songs(ModelRc::from(songs.clone() as Rc<dyn Model<Data = SongRow>>));
-    ui.set_detail_songs(ModelRc::from(detail.clone() as Rc<dyn Model<Data = SongRow>>));
+    ui.set_detail_songs(ModelRc::from(
+        detail.clone() as Rc<dyn Model<Data = SongRow>>
+    ));
 
     let app = Rc::new(RefCell::new(App {
         engine,
@@ -895,6 +1538,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         images,
         songs,
         detail,
+        search_results,
+        liked,
+        detail_ctx: None,
+        library_filter: "all".into(),
         upcoming,
         tints: HashMap::new(),
         last_pointer: Instant::now(),
@@ -915,7 +1562,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         open_playlist: None,
         pending_add: None,
         eq_info: EqualizerInfo::default(),
-        eq: Equalizer { preamp: 0.0, bands: Vec::new() },
+        eq: Equalizer {
+            preamp: 0.0,
+            bands: Vec::new(),
+        },
         eq_on: false,
         eq_preset: -1,
         devices: Vec::new(),
@@ -941,22 +1591,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let slot: Arc<Mutex<Option<VideoFrame>>> = Arc::default();
         let pending = Arc::new(AtomicBool::new(false));
         let frames_seen = frames_seen.clone();
-        app.borrow_mut().engine.set_video_sink(Box::new(move |frame: VideoFrame| {
-            frames_seen.fetch_add(1, Ordering::Relaxed);
-            *slot.lock().unwrap() = Some(frame);
-            if pending.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            let (slot, pending, weak) = (slot.clone(), pending.clone(), weak.clone());
-            let _ = slint::invoke_from_event_loop(move || {
-                pending.store(false, Ordering::Release);
-                let frame = slot.lock().unwrap().take();
-                if let (Some(ui), Some(f)) = (weak.upgrade(), frame) {
-                    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&f.rgba, f.width, f.height);
-                    ui.set_video_frame(Image::from_rgba8(buffer));
+        app.borrow_mut()
+            .engine
+            .set_video_sink(Box::new(move |frame: VideoFrame| {
+                frames_seen.fetch_add(1, Ordering::Relaxed);
+                *slot.lock().unwrap() = Some(frame);
+                if pending.swap(true, Ordering::AcqRel) {
+                    return;
                 }
-            });
-        }));
+                let (slot, pending, weak) = (slot.clone(), pending.clone(), weak.clone());
+                let _ = slint::invoke_from_event_loop(move || {
+                    pending.store(false, Ordering::Release);
+                    let frame = slot.lock().unwrap().take();
+                    if let (Some(ui), Some(f)) = (weak.upgrade(), frame) {
+                        let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                            &f.rgba, f.width, f.height,
+                        );
+                        ui.set_video_frame(Image::from_rgba8(buffer));
+                    }
+                });
+            }));
     }
 
     // --- callbacks ------------------------------------------------------
@@ -980,6 +1634,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 if page == "settings" {
                     app.borrow_mut().refresh_devices(&ui);
+                }
+                if page == "home" {
+                    app.borrow().reload_home(&ui);
                 }
                 ui.set_page(page);
             }
@@ -1020,6 +1677,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 let mut a = app.borrow_mut();
                 let tracks = a.detail.tracks();
+                if let Some((kind, key)) = a.detail_ctx.clone() {
+                    let _ = a.lib.touch_recent(&kind, &key);
+                }
                 a.play_list(&ui, tracks, i.max(0) as usize);
             }
         }
@@ -1030,30 +1690,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         a.play_current(&ui);
         a.sync_ui_flags(&ui);
     }));
-    ui.on_open_album({
+    ui.on_open_card({
         let app = app.clone();
         let weak = ui.as_weak();
-        move |i| {
+        move |kind, key| {
             if let Some(ui) = weak.upgrade() {
-                let mut a = app.borrow_mut();
-                if let Some(album) = a.albums.get(i as usize).cloned() {
-                    a.open_album(&ui, album);
-                }
+                app.borrow_mut().open_card(&ui, &kind, &key);
             }
         }
     });
-    ui.on_open_artist({
+    ui.on_play_card({
         let app = app.clone();
         let weak = ui.as_weak();
-        move |i| {
+        move |kind, key| {
             if let Some(ui) = weak.upgrade() {
-                let mut a = app.borrow_mut();
-                if let Some(artist) = a.artists.get(i as usize).cloned() {
-                    a.open_artist(&ui, artist);
-                }
+                app.borrow_mut().play_card(&ui, &kind, &key);
             }
         }
     });
+    ui.on_library_filter_changed({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |f| {
+            if let Some(ui) = weak.upgrade() {
+                let mut a = app.borrow_mut();
+                a.library_filter = f.to_string();
+                a.reload_library_panel(&ui);
+            }
+        }
+    });
+    ui.on_global_search({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |text| {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow().global_search(&ui, &text);
+            }
+        }
+    });
+    ui.on_toggle_like(with_app!(ui, a, {
+        if let Some(path) = a.queue.current().map(|t| t.path.clone()) {
+            a.toggle_like(&ui, &path);
+        }
+    }));
+    ui.on_appearance_changed(with_app!(ui, a, {
+        a.apply_theme(&ui);
+        a.mark_settings();
+    }));
     ui.on_thumbnails_updated_internal(with_app!(ui, a, {
         a.images.clear();
         a.reload_videos(&ui);
@@ -1075,7 +1758,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         move |list, i, action| {
             if let Some(ui) = weak.upgrade() {
-                app.borrow_mut().song_action(&ui, &list, i.max(0) as usize, &action);
+                app.borrow_mut()
+                    .song_action(&ui, &list, i.max(0) as usize, &action);
             }
         }
     });
@@ -1098,6 +1782,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     ui.on_toggle_fullscreen(with_app!(ui, a, {
         let on = !ui.get_fullscreen();
+        if on && ui.get_has_video() {
+            ui.set_page("now".into());
+            ui.set_video_hidden(false);
+        }
         a.set_fullscreen(&ui, on);
     }));
     ui.on_exit_fullscreen(with_app!(ui, a, {
@@ -1111,18 +1799,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_controls_shown(true);
         }
     }));
-    ui.on_open_playlist({
-        let app = app.clone();
-        let weak = ui.as_weak();
-        move |i| {
-            if let Some(ui) = weak.upgrade() {
-                let mut a = app.borrow_mut();
-                if let Some(id) = a.playlists.get(i as usize).map(|p| p.id) {
-                    a.show_playlist(&ui, id);
-                }
-            }
-        }
-    });
     ui.on_name_entered({
         let app = app.clone();
         let weak = ui.as_weak();
@@ -1136,12 +1812,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(id) = a.open_playlist.take() {
             let _ = a.lib.delete_playlist(id);
             a.reload_playlists(&ui);
-            ui.set_page("songs".into());
+            ui.set_page("home".into());
         }
     }));
-    ui.on_watch_video(with_app!(ui, a, { a.watch_video(&ui); }));
-    ui.on_back_to_song(with_app!(ui, a, { a.back_to_song(&ui); }));
-    ui.on_stream_ready_internal(with_app!(ui, a, { a.stream_ready(&ui); }));
+    ui.on_watch_video(with_app!(ui, a, {
+        a.watch_video(&ui);
+    }));
+    ui.on_back_to_song(with_app!(ui, a, {
+        a.back_to_song(&ui);
+    }));
+    ui.on_stream_ready_internal(with_app!(ui, a, {
+        a.stream_ready(&ui);
+    }));
     ui.on_open_link({
         let app = app.clone();
         let weak = ui.as_weak();
@@ -1160,7 +1842,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let weak = weak.clone();
             std::thread::spawn(move || {
                 let text = match waves_online::update_ytdlp() {
-                    Ok(line) => format!("{line}. Version {}.", waves_online::ytdlp_version().unwrap_or_default()),
+                    Ok(line) => format!(
+                        "{line}. Version {}.",
+                        waves_online::ytdlp_version().unwrap_or_default()
+                    ),
                     Err(e) => format!("Couldn't update yt-dlp: {e}"),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
@@ -1171,7 +1856,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }
     });
-    ui.on_options_opened(with_app!(ui, a, { a.refresh_tracks(&ui); }));
+    ui.on_options_opened(with_app!(ui, a, {
+        a.refresh_tracks(&ui);
+    }));
     ui.on_rate_chosen({
         let app = app.clone();
         move |r| app.borrow_mut().engine.set_rate(r)
@@ -1198,14 +1885,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app = app.clone();
         let weak = ui.as_weak();
         move || {
-            let start = app.borrow().queue.current().and_then(|t| t.path.parent().map(Path::to_path_buf));
+            let start = app
+                .borrow()
+                .queue
+                .current()
+                .and_then(|t| t.path.parent().map(Path::to_path_buf));
             let mut dialog = rfd::FileDialog::new()
                 .set_title("Choose a subtitle file")
-                .add_filter("Subtitles", &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi"]);
+                .add_filter(
+                    "Subtitles",
+                    &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi"],
+                );
             if let Some(dir) = start.filter(|d| d.is_dir()) {
                 dialog = dialog.set_directory(dir);
             }
-            let Some(path) = dialog.pick_file() else { return };
+            let Some(path) = dialog.pick_file() else {
+                return;
+            };
             if let Some(ui) = weak.upgrade() {
                 let mut a = app.borrow_mut();
                 match a.engine.add_subtitle_file(&path) {
@@ -1225,7 +1921,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    ui.on_lyrics_ready_internal(with_app!(ui, a, { a.lyrics_ready(&ui); }));
+    ui.on_lyrics_ready_internal(with_app!(ui, a, {
+        a.lyrics_ready(&ui);
+    }));
     ui.on_online_lyrics_toggled({
         let app = app.clone();
         move |on| {
@@ -1247,9 +1945,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "next" => ui.invoke_next(),
                 "previous" => ui.invoke_previous(),
                 k => {
-                    if let Some(ms) = k.strip_prefix("seek-by:").and_then(|v| v.parse::<i32>().ok()) {
+                    if let Some(ms) = k
+                        .strip_prefix("seek-by:")
+                        .and_then(|v| v.parse::<i32>().ok())
+                    {
                         ui.invoke_seek_by(ms);
-                    } else if let Some(ms) = k.strip_prefix("seek-to:").and_then(|v| v.parse::<u64>().ok()) {
+                    } else if let Some(ms) = k
+                        .strip_prefix("seek-to:")
+                        .and_then(|v| v.parse::<u64>().ok())
+                    {
                         app.borrow_mut().engine.seek(ms);
                     }
                 }
@@ -1281,7 +1985,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app = app.clone();
         let weak = ui.as_weak();
         move || {
-            let Some(folder) = rfd::FileDialog::new().set_title("Choose your music folder").pick_folder() else { return };
+            let Some(folder) = rfd::FileDialog::new()
+                .set_title("Choose your music folder")
+                .pick_folder()
+            else {
+                return;
+            };
             if let Some(ui) = weak.upgrade() {
                 {
                     let a = app.borrow();
@@ -1344,7 +2053,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !tracks.is_empty() {
                 a.play_list(&ui, tracks, 0);
             }
-        } else if matches!(a.engine.state(), PlaybackState::Ended | PlaybackState::Stopped | PlaybackState::Idle) {
+        } else if matches!(
+            a.engine.state(),
+            PlaybackState::Ended | PlaybackState::Stopped | PlaybackState::Idle
+        ) {
             a.play_current(&ui);
         } else {
             a.engine.toggle();
@@ -1404,7 +2116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             let mut a = app.borrow_mut();
             let preset = i - 1;
-            if let Some((_, values)) = usize::try_from(preset).ok().and_then(|p| a.eq_info.presets.get(p).cloned()) {
+            if let Some((_, values)) = usize::try_from(preset)
+                .ok()
+                .and_then(|p| a.eq_info.presets.get(p).cloned())
+            {
                 a.eq = values;
                 a.eq_preset = preset;
                 a.show_eq(&ui);
@@ -1465,7 +2180,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let app = app.clone();
         let weak = ui.as_weak();
         move || {
-            let picked = rfd::FileDialog::new().add_filter("Media", MEDIA_EXTENSIONS).add_filter("All files", &["*"]).pick_files();
+            let picked = rfd::FileDialog::new()
+                .add_filter("Media", MEDIA_EXTENSIONS)
+                .add_filter("All files", &["*"])
+                .pick_files();
             if let (Some(paths), Some(ui)) = (picked, weak.upgrade()) {
                 app.borrow_mut().open_files(&ui, &paths);
             }
@@ -1502,69 +2220,88 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let app = app.clone();
         let weak = ui.as_weak();
-        timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut a = app.borrow_mut();
-            let pos = a.engine.position_ms();
-            let dur = a.engine.duration_ms().max(a.queue.current().map(|t| t.duration_ms).unwrap_or(0));
-            let state = a.engine.state();
-            ui.set_position_ms(pos as f32);
-            ui.set_duration_ms(dur as f32);
-            ui.set_position_text(format_duration(pos).into());
-            ui.set_duration_text(format_duration(dur).into());
-            let playing = matches!(state, PlaybackState::Playing | PlaybackState::Opening);
-            ui.set_playing(playing);
-            if let Some(m) = &mut a.media {
-                m.set_playing(playing, pos);
-            }
-            if a.settings_dirty.is_some_and(|t| t.elapsed() > Duration::from_millis(600)) {
-                a.save_settings(&ui);
-            }
-            if a.toast_until.is_some_and(|t| Instant::now() > t) {
-                a.toast_until = None;
-                ui.set_status_message(SharedString::new());
-            }
-            if state == PlaybackState::Playing {
-                if let Some(t) = a.pending_seek.take() {
-                    a.engine.seek(t);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(50),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut a = app.borrow_mut();
+                let pos = a.engine.position_ms();
+                let dur = a
+                    .engine
+                    .duration_ms()
+                    .max(a.queue.current().map(|t| t.duration_ms).unwrap_or(0));
+                let state = a.engine.state();
+                ui.set_position_ms(pos as f32);
+                ui.set_duration_ms(dur as f32);
+                ui.set_position_text(format_duration(pos).into());
+                ui.set_duration_text(format_duration(dur).into());
+                let playing = matches!(state, PlaybackState::Playing | PlaybackState::Opening);
+                ui.set_playing(playing);
+                if let Some(m) = &mut a.media {
+                    m.set_playing(playing, pos);
                 }
-            }
-            let has_video = a.engine.has_video();
-            ui.set_has_video(has_video);
-            if ui.get_fullscreen() {
-                if !has_video && !matches!(state, PlaybackState::Opening) {
-                    a.set_fullscreen(&ui, false);
-                } else if ui.get_controls_shown()
-                    && matches!(state, PlaybackState::Playing)
-                    && a.last_pointer.elapsed() > Duration::from_millis(2500)
+                if a.settings_dirty
+                    .is_some_and(|t| t.elapsed() > Duration::from_millis(600))
                 {
-                    ui.set_controls_shown(false);
+                    a.save_settings(&ui);
                 }
-            }
-            if let Some(changed) = a.lyrics.update(pos) {
-                ui.set_current_line(changed.map(|i| i as i32).unwrap_or(-1));
-                let text = changed.and_then(|i| a.lyrics.lyrics.lines.get(i)).map(|l| l.text.trim().to_string()).unwrap_or_default();
-                ui.set_current_lyric(if text == "♪" { String::new() } else { text }.into());
-            }
-            // Recompute after the line moved, so a new line starts unsung.
-            let sung = a.lyrics.sung(pos).unwrap_or_default();
-            if ui.get_current_sung().as_str() != sung {
-                ui.set_current_sung(sung.into());
-            }
-            // Go on to the next song when one ends (or can't be played).
-            if state != a.last_state {
-                a.last_state = state;
-                // A song's video that won't play: carry on with the song.
-                if a.watching && state == PlaybackState::Error {
-                    a.back_to_song(&ui);
-                    a.toast(&ui, "The video couldn't be played, so the song carries on");
-                    return;
+                if a.toast_until.is_some_and(|t| Instant::now() > t) {
+                    a.toast_until = None;
+                    ui.set_status_message(SharedString::new());
                 }
-                if matches!(state, PlaybackState::Ended | PlaybackState::Error) && a.queue.advance(false).is_some() {
-                    a.play_current(&ui);
+                if state == PlaybackState::Playing {
+                    if let Some(t) = a.pending_seek.take() {
+                        a.engine.seek(t);
+                    }
                 }
-            }
-        });
+                let has_video = a.engine.has_video();
+                if has_video && !ui.get_has_video() {
+                    // A video just started: bring it to the front.
+                    ui.set_page("now".into());
+                    ui.set_video_hidden(false);
+                }
+                ui.set_has_video(has_video);
+                if ui.get_fullscreen() {
+                    if !has_video && !matches!(state, PlaybackState::Opening) {
+                        a.set_fullscreen(&ui, false);
+                    } else if ui.get_controls_shown()
+                        && matches!(state, PlaybackState::Playing)
+                        && a.last_pointer.elapsed() > Duration::from_millis(2500)
+                    {
+                        ui.set_controls_shown(false);
+                    }
+                }
+                if let Some(changed) = a.lyrics.update(pos) {
+                    ui.set_current_line(changed.map(|i| i as i32).unwrap_or(-1));
+                    let text = changed
+                        .and_then(|i| a.lyrics.lyrics.lines.get(i))
+                        .map(|l| l.text.trim().to_string())
+                        .unwrap_or_default();
+                    ui.set_current_lyric(if text == "♪" { String::new() } else { text }.into());
+                }
+                // Recompute after the line moved, so a new line starts unsung.
+                let sung = a.lyrics.sung(pos).unwrap_or_default();
+                if ui.get_current_sung().as_str() != sung {
+                    ui.set_current_sung(sung.into());
+                }
+                // Go on to the next song when one ends (or can't be played).
+                if state != a.last_state {
+                    a.last_state = state;
+                    // A song's video that won't play: carry on with the song.
+                    if a.watching && state == PlaybackState::Error {
+                        a.back_to_song(&ui);
+                        a.toast(&ui, "The video couldn't be played, so the song carries on");
+                        return;
+                    }
+                    if matches!(state, PlaybackState::Ended | PlaybackState::Error)
+                        && a.queue.advance(false).is_some()
+                    {
+                        a.play_current(&ui);
+                    }
+                }
+            },
+        );
     }
 
     if single {
@@ -1573,7 +2310,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
-                    let list: Vec<SharedString> = files.iter().map(|f| f.to_string_lossy().into_owned().into()).collect();
+                    let list: Vec<SharedString> = files
+                        .iter()
+                        .map(|f| f.to_string_lossy().into_owned().into())
+                        .collect();
                     ui.invoke_open_paths_internal(ModelRc::new(VecModel::from(list)));
                 }
             });
@@ -1584,7 +2324,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         move |list| {
             let Some(ui) = weak.upgrade() else { return };
-            let files: Vec<PathBuf> = list.iter().map(|s| PathBuf::from(s.as_str())).filter(|p| p.is_file()).collect();
+            let files: Vec<PathBuf> = list
+                .iter()
+                .map(|s| PathBuf::from(s.as_str()))
+                .filter(|p| p.is_file())
+                .collect();
             if !files.is_empty() {
                 app.borrow_mut().open_files(&ui, &files);
                 ui.set_page("now".into());
@@ -1599,18 +2343,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let app = app.clone();
         let weak = ui.as_weak();
-        media_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(300), move || {
-            if let Some(ui) = weak.upgrade() {
-                app.borrow_mut().media = media_keys::MediaKeys::new(&ui);
-            }
-        });
+        media_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(300),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    app.borrow_mut().media = media_keys::MediaKeys::new(&ui);
+                }
+            },
+        );
     }
 
     let _quit_timer = smoke_secs.map(|secs| {
         let t = slint::Timer::default();
-        t.start(slint::TimerMode::SingleShot, Duration::from_secs(secs), || {
-            let _ = slint::quit_event_loop();
-        });
+        t.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_secs(secs),
+            || {
+                let _ = slint::quit_event_loop();
+            },
+        );
         t
     });
 

@@ -25,8 +25,12 @@ impl LyricLine {
         if self.words.is_empty() {
             return None;
         }
-        let joined: String =
-            self.words.iter().take_while(|w| w.time_ms <= position_ms).map(|w| w.text.as_str()).collect();
+        let joined: String = self
+            .words
+            .iter()
+            .take_while(|w| w.time_ms <= position_ms)
+            .map(|w| w.text.as_str())
+            .collect();
         Some(joined.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 }
@@ -79,7 +83,9 @@ pub fn parse(text: &str) -> Lyrics {
         if times.is_empty() {
             if let Some((key, value)) = parse_meta_tag(line) {
                 match key.to_ascii_lowercase().as_str() {
-                    "offset" => lyrics.offset_ms = value.trim().trim_start_matches('+').parse().unwrap_or(0),
+                    "offset" => {
+                        lyrics.offset_ms = value.trim().trim_start_matches('+').parse().unwrap_or(0)
+                    }
                     "ti" => lyrics.title = Some(value.trim().to_string()),
                     "ar" => lyrics.artist = Some(value.trim().to_string()),
                     _ => {}
@@ -96,7 +102,10 @@ pub fn parse(text: &str) -> Lyrics {
             // A line repeated at several times: its words move with it.
             let shifted = words
                 .iter()
-                .map(|w| LyricWord { time_ms: (w.time_ms + t).saturating_sub(times[0]), text: w.text.clone() })
+                .map(|w| LyricWord {
+                    time_ms: (w.time_ms + t).saturating_sub(times[0]),
+                    text: w.text.clone(),
+                })
                 .collect();
             pending.push((t, order, text.clone(), shifted));
         }
@@ -110,7 +119,13 @@ pub fn parse(text: &str) -> Lyrics {
         .map(|(t, _, text, words)| LyricLine {
             time_ms: shift(t),
             text,
-            words: words.into_iter().map(|w| LyricWord { time_ms: shift(w.time_ms), text: w.text }).collect(),
+            words: words
+                .into_iter()
+                .map(|w| LyricWord {
+                    time_ms: shift(w.time_ms),
+                    text: w.text,
+                })
+                .collect(),
         })
         .collect();
     lyrics
@@ -133,14 +148,20 @@ fn parse_time_tag(s: &str) -> Option<(u64, usize)> {
     let inner_end = s.strip_prefix('[')?.find(']')?;
     let inner = &s[1..1 + inner_end];
     let len = inner_end + 2;
-    if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') {
+    if inner.is_empty()
+        || !inner
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
+    {
         return None;
     }
 
     let parts: Vec<&str> = inner.split(':').collect();
     let (h, m, s_frac) = match parts.as_slice() {
         // [h:mm:ss.xx] needs the dot, so it can't be read as [mm:ss:xx]
-        [h, m, sec] if sec.contains('.') => (h.parse().ok()?, m.parse::<u64>().ok()?, Cow::Borrowed(*sec)),
+        [h, m, sec] if sec.contains('.') => {
+            (h.parse().ok()?, m.parse::<u64>().ok()?, Cow::Borrowed(*sec))
+        }
         [m, sec, frac] => (0, m.parse().ok()?, Cow::Owned(format!("{sec}.{frac}"))),
         [m, sec] => (0, m.parse().ok()?, Cow::Borrowed(*sec)),
         _ => return None,
@@ -166,7 +187,9 @@ fn parse_time_tag(s: &str) -> Option<(u64, usize)> {
 fn parse_meta_tag(s: &str) -> Option<(&str, &str)> {
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
     let (key, value) = inner.split_once(':')?;
-    key.chars().all(|c| c.is_ascii_alphabetic()).then_some((key.trim(), value))
+    key.chars()
+        .all(|c| c.is_ascii_alphabetic())
+        .then_some((key.trim(), value))
 }
 
 /// `<mm:ss.xx>` word stamps: the pieces of text after each one. Text before
@@ -180,11 +203,16 @@ fn split_words(s: &str, line_time: u64) -> Vec<LyricWord> {
     while let Some(start) = rest.find('<') {
         current.push_str(&rest[..start]);
         let tag = &rest[start..];
-        let stamp = tag.find('>').and_then(|end| parse_time_tag(&format!("[{}]", &tag[1..end])).map(|(t, _)| (t, end)));
+        let stamp = tag
+            .find('>')
+            .and_then(|end| parse_time_tag(&format!("[{}]", &tag[1..end])).map(|(t, _)| (t, end)));
         match stamp {
             Some((t, end)) => {
                 if !current.trim().is_empty() {
-                    words.push(LyricWord { time_ms: time, text: std::mem::take(&mut current) });
+                    words.push(LyricWord {
+                        time_ms: time,
+                        text: std::mem::take(&mut current),
+                    });
                 } else if !words.is_empty() {
                     // keep the space between words with the word before it
                     if let Some(last) = words.last_mut() {
@@ -206,7 +234,10 @@ fn split_words(s: &str, line_time: u64) -> Vec<LyricWord> {
     }
     current.push_str(rest);
     if !current.trim().is_empty() {
-        words.push(LyricWord { time_ms: time, text: current });
+        words.push(LyricWord {
+            time_ms: time,
+            text: current,
+        });
     }
     if any {
         words
@@ -221,7 +252,11 @@ fn strip_word_stamps(s: &str) -> String {
     while let Some(start) = rest.find('<') {
         out.push_str(&rest[..start]);
         match rest[start..].find('>') {
-            Some(end) if rest[start + 1..start + end].chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.') => {
+            Some(end)
+                if rest[start + 1..start + end]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == ':' || c == '.') =>
+            {
                 rest = &rest[start + end + 1..];
             }
             _ => {
@@ -239,7 +274,11 @@ mod tests {
     use super::*;
 
     fn line(t: u64, s: &str) -> LyricLine {
-        LyricLine { time_ms: t, text: s.into(), words: Vec::new() }
+        LyricLine {
+            time_ms: t,
+            text: s.into(),
+            words: Vec::new(),
+        }
     }
 
     #[test]
@@ -247,7 +286,10 @@ mod tests {
         let l = parse("[ti:Song]\n[ar:Someone]\n[00:01.50]First line\n[00:03.20] Second line \n");
         assert_eq!(l.title.as_deref(), Some("Song"));
         assert_eq!(l.artist.as_deref(), Some("Someone"));
-        assert_eq!(l.lines, vec![line(1500, "First line"), line(3200, "Second line")]);
+        assert_eq!(
+            l.lines,
+            vec![line(1500, "First line"), line(3200, "Second line")]
+        );
     }
 
     #[test]
@@ -260,7 +302,14 @@ mod tests {
     #[test]
     fn multiple_stamps_sorted() {
         let l = parse("[00:10.00][00:30.00]Chorus\n[00:20.00]Verse\n");
-        assert_eq!(l.lines, vec![line(10000, "Chorus"), line(20000, "Verse"), line(30000, "Chorus")]);
+        assert_eq!(
+            l.lines,
+            vec![
+                line(10000, "Chorus"),
+                line(20000, "Verse"),
+                line(30000, "Chorus")
+            ]
+        );
     }
 
     #[test]
@@ -288,7 +337,10 @@ mod tests {
         let first = &l.lines[0];
         assert_eq!(first.sung_at(9_800), Some(String::new()));
         assert_eq!(first.sung_at(10_350).as_deref(), Some("City lights,"));
-        assert_eq!(first.sung_at(20_000).as_deref(), Some("City lights, city lights"));
+        assert_eq!(
+            first.sung_at(20_000).as_deref(),
+            Some("City lights, city lights")
+        );
         assert_eq!(l.lines[1].sung_at(20_000), None);
     }
 
@@ -306,7 +358,15 @@ mod tests {
 
     #[test]
     fn line_at() {
-        let l = Lyrics { lines: vec![line(1000, "a"), line(2000, "b"), line(2000, "b2"), line(5000, "c")], ..Default::default() };
+        let l = Lyrics {
+            lines: vec![
+                line(1000, "a"),
+                line(2000, "b"),
+                line(2000, "b2"),
+                line(5000, "c"),
+            ],
+            ..Default::default()
+        };
         assert_eq!(l.line_at(0), None);
         assert_eq!(l.line_at(999), None);
         assert_eq!(l.line_at(1000), Some(0));

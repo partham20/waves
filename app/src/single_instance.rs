@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use interprocess::local_socket::{prelude::*, GenericNamespaced, ListenerOptions, Stream};
 
 fn socket_name() -> String {
-    let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
     let user: String = user.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     format!("waves-player-{user}.sock")
 }
@@ -17,8 +19,12 @@ fn socket_name() -> String {
 /// Sends the files to a running Waves. True if one took them, so this
 /// process can quit.
 pub fn hand_over(files: &[PathBuf]) -> bool {
-    let Ok(name) = socket_name().to_ns_name::<GenericNamespaced>() else { return false };
-    let Ok(mut conn) = Stream::connect(name) else { return false };
+    let Ok(name) = socket_name().to_ns_name::<GenericNamespaced>() else {
+        return false;
+    };
+    let Ok(mut conn) = Stream::connect(name) else {
+        return false;
+    };
     let mut msg = String::from("WAVES1\n");
     for f in files {
         // Full paths: the running Waves has its own working folder.
@@ -33,8 +39,12 @@ pub fn hand_over(files: &[PathBuf]) -> bool {
 /// Listens for files from later launches; `on_files` runs on a worker
 /// thread for each launch (an empty list means "show the window").
 pub fn listen(on_files: impl Fn(Vec<PathBuf>) + Send + 'static) {
-    let Ok(name) = socket_name().to_ns_name::<GenericNamespaced>() else { return };
-    let Ok(listener) = ListenerOptions::new().name(name).create_sync() else { return };
+    let Ok(name) = socket_name().to_ns_name::<GenericNamespaced>() else {
+        return;
+    };
+    let Ok(listener) = ListenerOptions::new().name(name).create_sync() else {
+        return;
+    };
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let mut reader = BufReader::new(conn);

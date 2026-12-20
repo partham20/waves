@@ -9,8 +9,10 @@ use lofty::tag::Tag;
 use crate::db::{Library, LibraryError};
 use crate::model::Track;
 
-pub const AUDIO_EXTENSIONS: &[&str] =
-    &["mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "aiff", "aif", "ape", "wv", "mpc"];
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "aiff", "aif", "ape", "wv",
+    "mpc",
+];
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScanReport {
@@ -22,23 +24,35 @@ pub struct ScanReport {
 }
 
 fn is_video(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| crate::VIDEO_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        crate::VIDEO_EXTENSIONS
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(e))
+    })
 }
 
 /// Where a video's thumbnail goes (the app makes it after the scan).
 pub fn thumbnail_path(cover_dir: &Path, video: &Path) -> PathBuf {
-    let key = sha1_smol::Sha1::from(video.to_string_lossy().as_bytes()).digest().to_string();
+    let key = sha1_smol::Sha1::from(video.to_string_lossy().as_bytes())
+        .digest()
+        .to_string();
     cover_dir.join(format!("thumb-{key}.jpg"))
 }
 
 /// Saves an RGBA picture as a thumbnail JPEG at most 480 px wide.
 pub fn save_thumbnail(rgba: &[u8], width: u32, height: u32, file: &Path) -> bool {
-    let Some(img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else { return false };
+    let Some(img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+        return false;
+    };
     let img = image::DynamicImage::ImageRgba8(img);
-    let img = if width > 480 { img.thumbnail(480, 480 * height / width.max(1)) } else { img };
-    img.to_rgb8().save_with_format(file, image::ImageFormat::Jpeg).is_ok()
+    let img = if width > 480 {
+        img.thumbnail(480, 480 * height / width.max(1))
+    } else {
+        img
+    };
+    img.to_rgb8()
+        .save_with_format(file, image::ImageFormat::Jpeg)
+        .is_ok()
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -58,7 +72,9 @@ fn mtime(path: &Path) -> i64 {
 
 /// Files under `dir`, depth first, skipping folders we can't read.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         match entry.file_type() {
@@ -71,21 +87,40 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Reads tags from one file. Falls back to the file name for the title.
 pub fn read_track(path: &Path) -> Track {
-    let mut t = Track { path: path.to_path_buf(), mtime: mtime(path), ..Default::default() };
+    let mut t = Track {
+        path: path.to_path_buf(),
+        mtime: mtime(path),
+        ..Default::default()
+    };
     if let Ok(file) = lofty::read_from_path(path) {
         t.duration_ms = file.properties().duration().as_millis() as u64;
         if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-            t.title = tag.title().map(|s| s.trim().to_string()).unwrap_or_default();
-            t.artist = tag.artist().map(|s| s.trim().to_string()).unwrap_or_default();
-            t.album = tag.album().map(|s| s.trim().to_string()).unwrap_or_default();
-            t.album_artist = tag.get_string(ItemKey::AlbumArtist).map(|s| s.trim().to_string()).unwrap_or_default();
+            t.title = tag
+                .title()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            t.artist = tag
+                .artist()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            t.album = tag
+                .album()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            t.album_artist = tag
+                .get_string(ItemKey::AlbumArtist)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
             t.track_no = tag.track().unwrap_or(0);
             t.disc_no = tag.disk().unwrap_or(0);
             t.year = tag.date().map(|d| d.year as u32).unwrap_or(0);
         }
     }
     if t.title.is_empty() {
-        t.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        t.title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
     }
     t
 }
@@ -108,13 +143,18 @@ pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
         }
     }
     let dir = path.parent()?;
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find_map(|p| {
-        let stem = p.file_stem()?.to_string_lossy().to_lowercase();
-        let ext = p.extension()?.to_string_lossy().to_lowercase();
-        (["cover", "folder", "front", "album"].contains(&stem.as_str()) && ["jpg", "jpeg", "png"].contains(&ext.as_str()))
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find_map(|p| {
+            let stem = p.file_stem()?.to_string_lossy().to_lowercase();
+            let ext = p.extension()?.to_string_lossy().to_lowercase();
+            (["cover", "folder", "front", "album"].contains(&stem.as_str())
+                && ["jpg", "jpeg", "png"].contains(&ext.as_str()))
             .then(|| std::fs::read(&p).ok())
             .flatten()
-    })
+        })
 }
 
 /// Saves a cover as a JPEG of at most 600 px, so the UI decodes small files.
@@ -123,12 +163,23 @@ fn save_cover(data: &[u8], file_stem: &Path) -> Option<PathBuf> {
     const MAX: u32 = 600;
     match image::load_from_memory(data) {
         Ok(img) => {
-            let img = if img.width() > MAX || img.height() > MAX { img.thumbnail(MAX, MAX) } else { img };
+            let img = if img.width() > MAX || img.height() > MAX {
+                img.thumbnail(MAX, MAX)
+            } else {
+                img
+            };
             let file = file_stem.with_extension("jpg");
-            img.to_rgb8().save_with_format(&file, image::ImageFormat::Jpeg).ok().map(|_| file)
+            img.to_rgb8()
+                .save_with_format(&file, image::ImageFormat::Jpeg)
+                .ok()
+                .map(|_| file)
         }
         Err(_) => {
-            let ext = if data.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+            let ext = if data.starts_with(b"\x89PNG") {
+                "png"
+            } else {
+                "jpg"
+            };
             let file = file_stem.with_extension(ext);
             std::fs::write(&file, data).ok().map(|_| file)
         }
@@ -181,13 +232,18 @@ pub fn scan(
                 let key = if track.album.is_empty() {
                     path.to_string_lossy().into_owned()
                 } else {
-                    format!("{}\u{1f}{}", track.album_owner().to_lowercase(), track.album.to_lowercase())
+                    format!(
+                        "{}\u{1f}{}",
+                        track.album_owner().to_lowercase(),
+                        track.album.to_lowercase()
+                    )
                 };
                 track.cover = match covers.get(&key) {
                     Some(c) => c.clone(),
                     None => {
                         let cached = read_cover(path).and_then(|data| {
-                            let stem = cover_dir.join(sha1_smol::Sha1::from(key.as_bytes()).digest().to_string());
+                            let stem = cover_dir
+                                .join(sha1_smol::Sha1::from(key.as_bytes()).digest().to_string());
                             save_cover(&data, &stem)
                         });
                         if cached.is_some() || track.album.is_empty() {
@@ -235,21 +291,46 @@ mod tests {
         std::fs::write(music.join("Album").join("cover.jpg"), b"\xFF\xD8fakejpeg").unwrap();
 
         let lib = Library::open_in_memory().unwrap();
-        let r = scan(&lib, &[music.clone()], &root.join("covers"), |_| {}).unwrap();
+        let r = scan(
+            &lib,
+            std::slice::from_ref(&music),
+            &root.join("covers"),
+            |_| {},
+        )
+        .unwrap();
         assert_eq!((r.files_seen, r.added, r.total), (1, 1, 1));
         let t = &lib.tracks(&Default::default()).unwrap()[0];
         assert_eq!(t.title, "01 - Hello");
-        assert!(t.cover.as_ref().is_some_and(|c| c.exists()), "folder cover cached");
+        assert!(
+            t.cover.as_ref().is_some_and(|c| c.exists()),
+            "folder cover cached"
+        );
 
-        let again = scan(&lib, &[music.clone()], &root.join("covers"), |_| {}).unwrap();
+        let again = scan(
+            &lib,
+            std::slice::from_ref(&music),
+            &root.join("covers"),
+            |_| {},
+        )
+        .unwrap();
         assert_eq!((again.added, again.updated), (0, 0));
 
         std::fs::remove_file(music.join("Album").join("01 - Hello.mp3")).unwrap();
-        let after = scan(&lib, &[music.clone()], &root.join("covers"), |_| {}).unwrap();
+        let after = scan(
+            &lib,
+            std::slice::from_ref(&music),
+            &root.join("covers"),
+            |_| {},
+        )
+        .unwrap();
         assert_eq!((after.removed, after.total), (1, 0));
 
         // A missing folder keeps its tracks.
-        lib.upsert(&Track { path: root.join("usb").join("x.mp3"), ..Default::default() }).unwrap();
+        lib.upsert(&Track {
+            path: root.join("usb").join("x.mp3"),
+            ..Default::default()
+        })
+        .unwrap();
         let usb = scan(&lib, &[root.join("usb")], &root.join("covers"), |_| {}).unwrap();
         assert_eq!(usb.total, 1);
 

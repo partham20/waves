@@ -143,8 +143,13 @@ impl Queue {
 
     /// The songs that will play after the current one, in order.
     pub fn upcoming(&self) -> Vec<Track> {
-        let Some(pos) = self.pos else { return Vec::new() };
-        self.order[pos + 1..].iter().map(|&i| self.tracks[i].clone()).collect()
+        let Some(pos) = self.pos else {
+            return Vec::new();
+        };
+        self.order[pos + 1..]
+            .iter()
+            .map(|&i| self.tracks[i].clone())
+            .collect()
     }
 
     /// Jumps to the `i`th song of `upcoming()`.
@@ -212,7 +217,12 @@ mod tests {
     use super::*;
 
     fn tracks(n: usize) -> Vec<Track> {
-        (0..n).map(|i| Track { title: i.to_string(), ..Default::default() }).collect()
+        (0..n)
+            .map(|i| Track {
+                title: i.to_string(),
+                ..Default::default()
+            })
+            .collect()
     }
 
     fn q(n: usize) -> Queue {
@@ -290,9 +300,15 @@ mod tests {
     fn upcoming_edits() {
         let mut q = q(4);
         assert_eq!(titles(q.upcoming()), ["1", "2", "3"]);
-        q.play_next(Track { title: "x".into(), ..Default::default() });
+        q.play_next(Track {
+            title: "x".into(),
+            ..Default::default()
+        });
         assert_eq!(titles(q.upcoming()), ["x", "1", "2", "3"]);
-        q.add(Track { title: "y".into(), ..Default::default() });
+        q.add(Track {
+            title: "y".into(),
+            ..Default::default()
+        });
         q.remove_upcoming(1);
         assert_eq!(titles(q.upcoming()), ["x", "2", "3", "y"]);
         assert_eq!(q.jump(2).unwrap().title, "3");
@@ -304,9 +320,15 @@ mod tests {
     #[test]
     fn adding_to_an_empty_queue_starts_it() {
         let mut q = Queue::default();
-        assert!(q.add(Track { title: "a".into(), ..Default::default() }));
+        assert!(q.add(Track {
+            title: "a".into(),
+            ..Default::default()
+        }));
         assert_eq!(q.current().unwrap().title, "a");
-        assert!(!q.play_next(Track { title: "b".into(), ..Default::default() }));
+        assert!(!q.play_next(Track {
+            title: "b".into(),
+            ..Default::default()
+        }));
         assert_eq!(titles(q.upcoming()), ["b"]);
     }
 }

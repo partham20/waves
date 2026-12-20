@@ -18,7 +18,12 @@ pub struct FrameGrabber {
 
 impl FrameGrabber {
     pub fn new() -> Result<Self, EngineError> {
-        let mut engine = VlcEngine::with_args(&["--no-audio", "--no-sub-autodetect-file", "--no-spu", "--avcodec-hw=none"])?;
+        let mut engine = VlcEngine::with_args(&[
+            "--no-audio",
+            "--no-sub-autodetect-file",
+            "--no-spu",
+            "--avcodec-hw=none",
+        ])?;
         let latest: Arc<Mutex<Option<VideoFrame>>> = Arc::default();
         let frames = Arc::new(AtomicU64::new(0));
         {
@@ -28,7 +33,12 @@ impl FrameGrabber {
                 frames.fetch_add(1, Ordering::Release);
             }));
         }
-        Ok(FrameGrabber { engine, latest, frames, duration_ms: 0 })
+        Ok(FrameGrabber {
+            engine,
+            latest,
+            frames,
+            duration_ms: 0,
+        })
     }
 
     fn wait(&self, timeout: Duration, mut done: impl FnMut(&Self) -> bool) -> bool {
@@ -37,7 +47,10 @@ impl FrameGrabber {
             if done(self) {
                 return true;
             }
-            if matches!(self.engine.state(), PlaybackState::Error | PlaybackState::Ended) {
+            if matches!(
+                self.engine.state(),
+                PlaybackState::Error | PlaybackState::Ended
+            ) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(30));
@@ -51,7 +64,9 @@ impl FrameGrabber {
         self.engine.open(path).ok()?;
         *self.latest.lock().unwrap() = None;
         self.engine.play();
-        let ok = self.wait(Duration::from_secs(8), |g| g.frames.load(Ordering::Acquire) > 0 && g.engine.duration_ms() > 0);
+        let ok = self.wait(Duration::from_secs(8), |g| {
+            g.frames.load(Ordering::Acquire) > 0 && g.engine.duration_ms() > 0
+        });
         let mut frame = None;
         self.duration_ms = self.engine.duration_ms();
         if ok {
@@ -59,7 +74,9 @@ impl FrameGrabber {
             let before = self.frames.load(Ordering::Acquire);
             self.engine.seek(at);
             // A couple of frames after the seek, so it isn't a half-decoded one.
-            self.wait(Duration::from_secs(4), |g| g.frames.load(Ordering::Acquire) >= before + 3);
+            self.wait(Duration::from_secs(4), |g| {
+                g.frames.load(Ordering::Acquire) >= before + 3
+            });
             frame = self.latest.lock().unwrap().take();
         }
         self.engine.stop();

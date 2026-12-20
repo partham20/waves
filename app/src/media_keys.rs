@@ -5,7 +5,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+    SeekDirection,
+};
 
 use slint::ComponentHandle;
 
@@ -20,12 +23,18 @@ impl MediaKeys {
     /// Call once the window is on screen (Windows needs its handle).
     /// Key presses arrive as `media-key` callbacks on the UI thread.
     pub fn new(ui: &AppWindow) -> Option<Self> {
-        let config = PlatformConfig { display_name: "Waves", dbus_name: "waves", hwnd: window_handle(ui) };
+        let config = PlatformConfig {
+            display_name: "Waves",
+            dbus_name: "waves",
+            hwnd: window_handle(ui),
+        };
         if cfg!(windows) && config.hwnd.is_none() {
             return None;
         }
         // Without a session bus (a bare X server, say) MPRIS can't work.
-        if cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        if cfg!(all(unix, not(target_os = "macos")))
+            && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+        {
             return None;
         }
         let mut controls = MediaControls::new(config).ok()?;
@@ -40,12 +49,23 @@ impl MediaKeys {
                     MediaControlEvent::Previous => "previous".to_string(),
                     MediaControlEvent::Stop => "pause".to_string(),
                     MediaControlEvent::Seek(SeekDirection::Forward) => "seek-by:10000".to_string(),
-                    MediaControlEvent::Seek(SeekDirection::Backward) => "seek-by:-10000".to_string(),
+                    MediaControlEvent::Seek(SeekDirection::Backward) => {
+                        "seek-by:-10000".to_string()
+                    }
                     MediaControlEvent::SeekBy(dir, d) => {
                         let ms = d.as_millis() as i64;
-                        format!("seek-by:{}", if dir == SeekDirection::Forward { ms } else { -ms })
+                        format!(
+                            "seek-by:{}",
+                            if dir == SeekDirection::Forward {
+                                ms
+                            } else {
+                                -ms
+                            }
+                        )
                     }
-                    MediaControlEvent::SetPosition(MediaPosition(d)) => format!("seek-to:{}", d.as_millis()),
+                    MediaControlEvent::SetPosition(MediaPosition(d)) => {
+                        format!("seek-to:{}", d.as_millis())
+                    }
                     _ => return,
                 };
                 let weak = weak.clone();
@@ -56,13 +76,27 @@ impl MediaKeys {
                 });
             })
             .ok()?;
-        Some(MediaKeys { controls, playing: None })
+        Some(MediaKeys {
+            controls,
+            playing: None,
+        })
     }
 
-    pub fn set_track(&mut self, title: &str, artist: &str, album: &str, cover: Option<&Path>, duration_ms: u64) {
+    pub fn set_track(
+        &mut self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        cover: Option<&Path>,
+        duration_ms: u64,
+    ) {
         let cover_url = cover.map(|p| {
             let p = p.to_string_lossy();
-            if cfg!(windows) { format!("file://{p}") } else { format!("file://{}", p.replace(' ', "%20")) }
+            if cfg!(windows) {
+                format!("file://{p}")
+            } else {
+                format!("file://{}", p.replace(' ', "%20"))
+            }
         });
         let _ = self.controls.set_metadata(MediaMetadata {
             title: Some(title),

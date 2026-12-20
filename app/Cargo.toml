@@ -20,6 +20,7 @@ rfd = "0.15"
 waves-library.workspace = true
 waves-online.workspace = true
 interprocess = "2"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [build-dependencies]
 slint-build = "1.19"

@@ -74,6 +74,17 @@ const SCHEMA: &[&str] = &[
     CREATE INDEX IF NOT EXISTS idx_playlist_items ON playlist_items(playlist_id, position);",
     // v3: video files live in the same table, marked kind = 1.
     "ALTER TABLE tracks ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;",
+    // v4: Liked Songs, and what was played lately (albums, artists, playlists).
+    "CREATE TABLE IF NOT EXISTS liked (
+        path TEXT PRIMARY KEY,
+        liked_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE TABLE IF NOT EXISTS recents (
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        played_at INTEGER NOT NULL,
+        PRIMARY KEY (kind, key)
+    );",
 ];
 
 fn path_text(p: &Path) -> String {
@@ -102,20 +113,26 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<Track> {
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
+        )?;
         let lib = Library { conn };
         lib.migrate()?;
         Ok(lib)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let lib = Library { conn: Connection::open_in_memory()? };
+        let lib = Library {
+            conn: Connection::open_in_memory()?,
+        };
         lib.migrate()?;
         Ok(lib)
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let version = version.max(0) as usize;
         for (i, sql) in SCHEMA.iter().enumerate().skip(version) {
             let tx = self.conn.unchecked_transaction()?;
@@ -129,7 +146,12 @@ impl Library {
     // --- settings ---------------------------------------------------------
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.conn.query_row("SELECT value FROM settings WHERE key = ?", [key], |r| r.get(0)).optional()?)
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -142,11 +164,23 @@ impl Library {
 
     /// Music folders, one per line in the settings table.
     pub fn folders(&self) -> Result<Vec<PathBuf>> {
-        Ok(self.setting("folders")?.map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default())
+        Ok(self
+            .setting("folders")?
+            .map(|s| {
+                s.lines()
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     pub fn set_folders(&self, folders: &[PathBuf]) -> Result<()> {
-        let text = folders.iter().map(|p| path_text(p)).collect::<Vec<_>>().join("\n");
+        let text = folders
+            .iter()
+            .map(|p| path_text(p))
+            .collect::<Vec<_>>()
+            .join("\n");
         self.set_setting("folders", &text)
     }
 
@@ -154,7 +188,9 @@ impl Library {
 
     pub fn path_mtimes(&self) -> Result<HashMap<PathBuf, i64>> {
         let mut stmt = self.conn.prepare("SELECT path, mtime FROM tracks")?;
-        let rows = stmt.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
+        let rows = stmt.query_map([], |r| {
+            Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -186,7 +222,9 @@ impl Library {
     }
 
     pub fn remove_paths(&self, paths: &[PathBuf]) -> Result<()> {
-        let mut stmt = self.conn.prepare_cached("DELETE FROM tracks WHERE path = ?")?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM tracks WHERE path = ?")?;
         for p in paths {
             stmt.execute([path_text(p)])?;
         }
@@ -203,16 +241,26 @@ impl Library {
     // --- reader side ------------------------------------------------------
 
     pub fn track_count(&self) -> Result<u32> {
-        Ok(self.conn.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 0", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM tracks WHERE kind = 0", [], |r| {
+                r.get(0)
+            })?)
     }
 
     pub fn video_count(&self) -> Result<u32> {
-        Ok(self.conn.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 1", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM tracks WHERE kind = 1", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// Videos that don't have a thumbnail yet.
     pub fn videos_without_thumbnail(&self) -> Result<Vec<PathBuf>> {
-        let mut stmt = self.conn.prepare("SELECT path FROM tracks WHERE kind = 1 AND cover = '' ORDER BY added_at DESC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT path FROM tracks WHERE kind = 1 AND cover = '' ORDER BY added_at DESC",
+        )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -227,12 +275,22 @@ impl Library {
     }
 
     pub fn set_cover(&self, path: &Path, cover: &Path) -> Result<()> {
-        self.conn.execute("UPDATE tracks SET cover = ?2 WHERE path = ?1", params![path_text(path), path_text(cover)])?;
+        self.conn.execute(
+            "UPDATE tracks SET cover = ?2 WHERE path = ?1",
+            params![path_text(path), path_text(cover)],
+        )?;
         Ok(())
     }
 
     pub fn track_by_path(&self, path: &Path) -> Result<Option<Track>> {
-        Ok(self.conn.query_row("SELECT * FROM tracks WHERE path = ?", [path_text(path)], track_from_row).optional()?)
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM tracks WHERE path = ?",
+                [path_text(path)],
+                track_from_row,
+            )
+            .optional()?)
     }
 
     pub fn tracks(&self, f: &TrackFilter) -> Result<Vec<Track>> {
@@ -240,8 +298,15 @@ impl Library {
         let mut binds: Vec<String> = Vec::new();
         if let Some(artist) = f.artist.as_deref().filter(|s| !s.is_empty()) {
             sql += " AND (album_artist = ? COLLATE NOCASE OR artist = ? COLLATE NOCASE OR artist LIKE ? ESCAPE '\\')";
-            let escaped = artist.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-            binds.extend([artist.to_string(), artist.to_string(), format!("{escaped},%")]);
+            let escaped = artist
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            binds.extend([
+                artist.to_string(),
+                artist.to_string(),
+                format!("{escaped},%"),
+            ]);
         }
         if let Some((album, owner)) = &f.album {
             sql += " AND album = ? COLLATE NOCASE";
@@ -262,7 +327,9 @@ impl Library {
             " ORDER BY disc_no, track_no, title COLLATE NOCASE"
         } else {
             match f.sort {
-                Sort::Artist => " ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no",
+                Sort::Artist => {
+                    " ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, disc_no, track_no"
+                }
                 Sort::Title => " ORDER BY title COLLATE NOCASE",
                 Sort::Album => " ORDER BY album COLLATE NOCASE, disc_no, track_no",
                 Sort::RecentlyAdded => " ORDER BY added_at DESC, id DESC",
@@ -317,6 +384,72 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // --- liked songs and recents -----------------------------------------
+
+    pub fn liked_paths(&self) -> Result<std::collections::HashSet<PathBuf>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM liked")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_liked(&self, path: &Path, liked: bool) -> Result<()> {
+        if liked {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO liked(path) VALUES (?1)",
+                [path_text(path)],
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM liked WHERE path = ?1", [path_text(path)])?;
+        }
+        Ok(())
+    }
+
+    /// Liked songs, newest first. Songs outside the library get their name
+    /// from the file.
+    pub fn liked_tracks(&self) -> Result<Vec<Track>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT l.path AS item_path, t.* FROM liked l LEFT JOIN tracks t ON t.path = l.path ORDER BY l.liked_at DESC, l.rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let path: String = r.get("item_path")?;
+            if r.get::<_, Option<i64>>("id")?.is_some() {
+                track_from_row(r)
+            } else {
+                let p = PathBuf::from(&path);
+                let title = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(path);
+                Ok(Track {
+                    path: p,
+                    title,
+                    ..Default::default()
+                })
+            }
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Notes that an album, artist or playlist was just played.
+    pub fn touch_recent(&self, kind: &str, key: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO recents(kind, key, played_at) VALUES (?1, ?2, strftime('%s','now'))
+             ON CONFLICT(kind, key) DO UPDATE SET played_at = excluded.played_at",
+            params![kind, key],
+        )?;
+        Ok(())
+    }
+
+    /// What was played lately, newest first: (kind, key).
+    pub fn recents(&self, limit: usize) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, key FROM recents ORDER BY played_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     // --- playlists -------------------------------------------------------
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -343,19 +476,25 @@ impl Library {
     }
 
     pub fn create_playlist(&self, name: &str) -> Result<i64> {
-        self.conn.execute("INSERT INTO playlists(name) VALUES (?1)", [name])?;
+        self.conn
+            .execute("INSERT INTO playlists(name) VALUES (?1)", [name])?;
         Ok(self.conn.last_insert_rowid())
     }
 
     pub fn rename_playlist(&self, id: i64, name: &str) -> Result<()> {
-        self.conn.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, name])?;
+        self.conn.execute(
+            "UPDATE playlists SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
         Ok(())
     }
 
     pub fn delete_playlist(&self, id: i64) -> Result<()> {
         self.transaction(|lib| {
-            lib.conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
-            lib.conn.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
+            lib.conn
+                .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
+            lib.conn
+                .execute("DELETE FROM playlists WHERE id = ?1", [id])?;
             Ok(())
         })
     }
@@ -374,8 +513,15 @@ impl Library {
                 track_from_row(r)
             } else {
                 let p = PathBuf::from(&path);
-                let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(path);
-                Ok(Track { path: p, title, ..Default::default() })
+                let title = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(path);
+                Ok(Track {
+                    path: p,
+                    title,
+                    ..Default::default()
+                })
             }
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -388,7 +534,9 @@ impl Library {
                 [id],
                 |r| r.get(0),
             )?;
-            let mut stmt = lib.conn.prepare("INSERT INTO playlist_items(playlist_id, position, path) VALUES (?1, ?2, ?3)")?;
+            let mut stmt = lib.conn.prepare(
+                "INSERT INTO playlist_items(playlist_id, position, path) VALUES (?1, ?2, ?3)",
+            )?;
             for (n, p) in paths.iter().enumerate() {
                 stmt.execute(params![id, start + n as i64, path_text(p)])?;
             }
@@ -420,7 +568,11 @@ impl Library {
 
     /// Moves the song at `from` to `to` (0-based).
     pub fn move_in_playlist(&self, id: i64, from: usize, to: usize) -> Result<()> {
-        let paths: Vec<PathBuf> = self.playlist_tracks(id)?.into_iter().map(|t| t.path).collect();
+        let paths: Vec<PathBuf> = self
+            .playlist_tracks(id)?
+            .into_iter()
+            .map(|t| t.path)
+            .collect();
         if from >= paths.len() || to >= paths.len() || from == to {
             return Ok(());
         }
@@ -428,13 +580,16 @@ impl Library {
         let item = paths.remove(from);
         paths.insert(to, item);
         self.transaction(|lib| {
-            lib.conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
+            lib.conn
+                .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [id])?;
             lib.add_to_playlist_inner(id, &paths)
         })
     }
 
     fn add_to_playlist_inner(&self, id: i64, paths: &[PathBuf]) -> Result<()> {
-        let mut stmt = self.conn.prepare("INSERT INTO playlist_items(playlist_id, position, path) VALUES (?1, ?2, ?3)")?;
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO playlist_items(playlist_id, position, path) VALUES (?1, ?2, ?3)",
+        )?;
         for (n, p) in paths.iter().enumerate() {
             stmt.execute(params![id, n as i64, path_text(p)])?;
         }
@@ -447,7 +602,14 @@ mod tests {
     use super::*;
 
     fn track(path: &str, title: &str, artist: &str, album: &str, n: u32) -> Track {
-        Track { path: path.into(), title: title.into(), artist: artist.into(), album: album.into(), track_no: n, ..Default::default() }
+        Track {
+            path: path.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            track_no: n,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -461,19 +623,38 @@ mod tests {
         .unwrap();
         assert_eq!(lib.track_count().unwrap(), 3);
 
-        let album = lib.tracks(&TrackFilter { album: Some(("night".into(), "aurora".into())), ..Default::default() }).unwrap();
-        assert_eq!(album.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        let album = lib
+            .tracks(&TrackFilter {
+                album: Some(("night".into(), "aurora".into())),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            album.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["One", "Two"]
+        );
 
-        let kavi = lib.tracks(&TrackFilter { artist: Some("Kavi".into()), ..Default::default() }).unwrap();
+        let kavi = lib
+            .tracks(&TrackFilter {
+                artist: Some("Kavi".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(kavi.len(), 1);
 
-        let found = lib.tracks(&TrackFilter { search: Some("rain mon".into()), ..Default::default() }).unwrap();
+        let found = lib
+            .tracks(&TrackFilter {
+                search: Some("rain mon".into()),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(found.len(), 1);
 
         assert_eq!(lib.albums(None).unwrap().len(), 2);
         assert_eq!(lib.artists().unwrap().len(), 2);
 
-        lib.upsert(&track("/m/a1.mp3", "Two (edit)", "Aurora", "Night", 2)).unwrap();
+        lib.upsert(&track("/m/a1.mp3", "Two (edit)", "Aurora", "Night", 2))
+            .unwrap();
         assert_eq!(lib.track_count().unwrap(), 3);
         lib.remove_paths(&["/m/k.mp3".into()]).unwrap();
         assert_eq!(lib.track_count().unwrap(), 2);
@@ -483,8 +664,12 @@ mod tests {
     fn folders_round_trip() {
         let lib = Library::open_in_memory().unwrap();
         assert!(lib.folders().unwrap().is_empty());
-        lib.set_folders(&["/music".into(), "D:\\Songs".into()]).unwrap();
-        assert_eq!(lib.folders().unwrap(), vec![PathBuf::from("/music"), PathBuf::from("D:\\Songs")]);
+        lib.set_folders(&["/music".into(), "D:\\Songs".into()])
+            .unwrap();
+        assert_eq!(
+            lib.folders().unwrap(),
+            vec![PathBuf::from("/music"), PathBuf::from("D:\\Songs")]
+        );
     }
 
     #[test]
@@ -493,8 +678,22 @@ mod tests {
         lib.upsert(&track("/m/a.mp3", "A", "X", "Al", 1)).unwrap();
         lib.upsert(&track("/m/b.mp3", "B", "X", "Al", 2)).unwrap();
         let id = lib.create_playlist("Drive").unwrap();
-        lib.add_to_playlist(id, &["/m/b.mp3".into(), "/elsewhere/c.mp3".into(), "/m/a.mp3".into()]).unwrap();
-        let titles = |lib: &Library| lib.playlist_tracks(id).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+        lib.add_to_playlist(
+            id,
+            &[
+                "/m/b.mp3".into(),
+                "/elsewhere/c.mp3".into(),
+                "/m/a.mp3".into(),
+            ],
+        )
+        .unwrap();
+        let titles = |lib: &Library| {
+            lib.playlist_tracks(id)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.title)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(titles(&lib), ["B", "c", "A"]);
         lib.move_in_playlist(id, 2, 0).unwrap();
         assert_eq!(titles(&lib), ["A", "B", "c"]);
@@ -507,4 +706,19 @@ mod tests {
         assert!(lib.playlists().unwrap().is_empty());
     }
 
+    #[test]
+    fn liked_and_recents() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.upsert(&track("/m/a.mp3", "A", "X", "Al", 1)).unwrap();
+        lib.set_liked(Path::new("/m/a.mp3"), true).unwrap();
+        lib.set_liked(Path::new("/x/b.mp3"), true).unwrap();
+        assert_eq!(lib.liked_tracks().unwrap().len(), 2);
+        lib.set_liked(Path::new("/x/b.mp3"), false).unwrap();
+        assert_eq!(lib.liked_tracks().unwrap()[0].title, "A");
+        lib.touch_recent("album", "Al").unwrap();
+        lib.touch_recent("playlist", "1").unwrap();
+        lib.touch_recent("album", "Al").unwrap();
+        let r = lib.recents(10).unwrap();
+        assert_eq!(r.len(), 2);
+    }
 }

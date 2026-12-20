@@ -21,7 +21,10 @@ pub struct Track {
 impl Track {
     pub fn display_title(&self) -> String {
         if self.title.is_empty() {
-            self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            self.path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
         } else {
             self.title.clone()
         }

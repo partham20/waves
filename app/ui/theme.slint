@@ -1,0 +1,44 @@
+// Waves' look. Everything that draws reads its colours, sizes and corners
+// from here, and Settings > Appearance changes them (saved by the app).
+
+export global Theme {
+    // 0 dark, 1 black (OLED), 2 light
+    in-out property <int> mode: 0;
+    in-out property <color> accent: #22D3EE;
+    // Text and controls get bigger or smaller with this (0.9, 1, 1.15).
+    in-out property <float> scale: 1;
+    in-out property <bool> rounded: true;
+    // Backgrounds take their colour from the album cover.
+    in-out property <bool> cover-colours: true;
+
+    out property <bool> light: mode == 2;
+    // The frame behind the panels, and the panels themselves.
+    out property <color> base: mode == 2 ? #E6E9EE : (mode == 1 ? #000000 : #05070A);
+    out property <color> background: mode == 2 ? #FFFFFF : (mode == 1 ? #000000 : #10141B);
+    out property <color> sidebar: self.background;
+    out property <color> surface: mode == 2 ? #F1F3F6 : (mode == 1 ? #0E0F11 : #181D26);
+    out property <color> surface-hover: mode == 2 ? #E7EAEF : (mode == 1 ? #17191C : #202634);
+    out property <color> surface-active: mode == 2 ? #DCE1E8 : (mode == 1 ? #22252A : #2A3242);
+    out property <color> player-bar: self.base;
+    out property <color> border: mode == 2 ? #D5DAE1 : (mode == 1 ? #1A1C20 : #232A37);
+    out property <color> text-primary: mode == 2 ? #10141A : #EEF2F5;
+    out property <color> text-secondary: mode == 2 ? #4F5A68 : #A3AEBA;
+    out property <color> text-muted: mode == 2 ? #8A94A1 : #5E6A78;
+    // Text drawn on the accent colour (the big play button).
+    out property <color> on-accent: #0B0E14;
+    // Shade laid over pictures and video so text on them stays readable.
+    out property <color> scrim: #000000a8;
+
+    out property <length> radius: rounded ? 10px : 2px;
+    out property <length> panel-radius: rounded ? 12px : 0px;
+    out property <length> cover-radius: rounded ? 6px : 0px;
+
+    // A font size, scaled: font-size: Theme.fs(14);
+    public pure function fs(n: float) -> length {
+        return n * scale * 1px;
+    }
+    // A size that grows with the text, for rows and buttons.
+    public pure function sz(n: float) -> length {
+        return n * (0.5 + scale * 0.5) * 1px;
+    }
+}

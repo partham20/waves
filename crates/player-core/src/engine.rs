@@ -26,7 +26,9 @@ pub type VideoSink = Box<dyn Fn(VideoFrame) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    #[error("the playback engine could not start (is libVLC and its plugins folder next to Waves?)")]
+    #[error(
+        "the playback engine could not start (is libVLC and its plugins folder next to Waves?)"
+    )]
     Init,
     #[error("could not open {0}")]
     Open(String),

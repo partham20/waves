@@ -22,10 +22,13 @@ Workspace: `crates/lyrics`, `crates/player-core`, `crates/library`, `app`.
 
 Working now:
 
+- **Layout:** a Home page (greeting, quick picks, Jump back in, your playlists, albums, artists), a Your Library panel on the left with Playlists, Albums and Artists filters, and a Now playing panel on the right with the cover, lyrics and what's next. Search covers songs, albums and artists.
+- **Appearance:** in Settings, pick the Dark, Black or Light theme, an accent colour (or take it from the album cover), text size and rounded or square corners, and turn the cover-coloured background and the right panel on or off.
+- **Liked Songs:** the heart on any song, the player bar or the Now playing panel adds it to Liked Songs.
 - **Library:** pick your music folders; Waves reads tags and covers (lofty) into a local SQLite database. Songs, Albums and Artists views, album and artist pages, search.
 - **Now playing:** big cover, synced `.lrc` lyrics (click a line to jump), background tinted from the cover.
 - **Queue:** shuffle, repeat, repeat-one, a Queue page to jump, remove or clear. Right-click any song for Play next, Add to queue, Go to album, Go to artist, Show in folder.
-- **Video:** plays inside the window; double-click or press F for full screen, where the controls hide after a moment.
+- **Video:** plays inside the window; double-click or press F for full screen, where the controls hide after a moment. Go to another page and it keeps playing in the Now playing panel.
 
 Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Right seek 5 s, Up/Down volume, N next, P previous.
 
@@ -34,7 +37,7 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 
 - **Playlists:** create them from the sidebar, add songs by right-clicking (Add to playlist), reorder with Move up/down, rename or delete. The Queue page can save the queue as a playlist.
 - **Sound:** in Settings, choose the output device and turn on the 10-band equalizer with VLC's presets.
-- **Remembers** volume, shuffle, repeat, equalizer and output device.
+- **Remembers** volume, shuffle, repeat, equalizer, output device and how Waves looks.
 - **Media keys:** keyboard media keys and the Windows media overlay (MPRIS on Linux) play, pause and skip.
 
 - **Videos page:** video files in your folders, with thumbnails Waves makes in the background.

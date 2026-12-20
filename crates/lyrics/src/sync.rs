@@ -15,11 +15,17 @@ pub struct LyricsSync {
 
 impl LyricsSync {
     pub fn new(lyrics: Lyrics) -> Self {
-        Self { lyrics, ..Default::default() }
+        Self {
+            lyrics,
+            ..Default::default()
+        }
     }
 
     pub fn plain(text: String) -> Self {
-        Self { plain: Some(text), ..Default::default() }
+        Self {
+            plain: Some(text),
+            ..Default::default()
+        }
     }
 
     /// Loads `<audio>.lrc` next to the file, if there is one.
@@ -77,10 +83,15 @@ pub fn find_sidecar(audio: &Path) -> Option<PathBuf> {
         return Some(exact);
     }
     let dir = audio.parent()?;
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
-        p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
-            && p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
-    })
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
+                && p.file_stem()
+                    .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+        })
 }
 
 #[cfg(test)]

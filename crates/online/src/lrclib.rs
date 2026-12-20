@@ -43,25 +43,40 @@ impl OnlineLyrics {
         self.synced_lyrics
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .or(self.plain_lyrics.as_deref().filter(|s| !s.trim().is_empty()))
+            .or(self
+                .plain_lyrics
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()))
     }
 }
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))
-        .user_agent(concat!("Waves/", env!("CARGO_PKG_VERSION"), " (https://github.com/partham20/waves)"))
+        .user_agent(concat!(
+            "Waves/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/partham20/waves)"
+        ))
         .build()
         .into()
 }
 
 /// Finds lyrics for a song. Ok(None) means LRCLIB has none.
-pub fn find(artist: &str, title: &str, album: &str, duration_ms: u64) -> Result<Option<OnlineLyrics>, OnlineError> {
+pub fn find(
+    artist: &str,
+    title: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Result<Option<OnlineLyrics>, OnlineError> {
     let agent = agent();
     let secs = (duration_ms as f64 / 1000.0).round() as u64;
 
     // An exact match first: same title, artist and length.
-    let mut req = agent.get(format!("{}/get", api())).query("track_name", title).query("artist_name", artist);
+    let mut req = agent
+        .get(format!("{}/get", api()))
+        .query("track_name", title)
+        .query("artist_name", artist);
     if !album.is_empty() {
         req = req.query("album_name", album);
     }
@@ -70,8 +85,9 @@ pub fn find(artist: &str, title: &str, album: &str, duration_ms: u64) -> Result<
     }
     match req.call() {
         Ok(mut resp) => {
-            let found: OnlineLyrics = serde_json::from_str(&resp.body_mut().read_to_string().map_err(http)?)
-                .map_err(|e| OnlineError::Failed(e.to_string()))?;
+            let found: OnlineLyrics =
+                serde_json::from_str(&resp.body_mut().read_to_string().map_err(http)?)
+                    .map_err(|e| OnlineError::Failed(e.to_string()))?;
             if found.text().is_some() {
                 return Ok(Some(found));
             }
@@ -88,7 +104,8 @@ pub fn find(artist: &str, title: &str, album: &str, duration_ms: u64) -> Result<
         .call()
         .map_err(http)?;
     let list: Vec<OnlineLyrics> =
-        serde_json::from_str(&resp.body_mut().read_to_string().map_err(http)?).map_err(|e| OnlineError::Failed(e.to_string()))?;
+        serde_json::from_str(&resp.body_mut().read_to_string().map_err(http)?)
+            .map_err(|e| OnlineError::Failed(e.to_string()))?;
     Ok(best_match(list, secs))
 }
 
@@ -99,8 +116,10 @@ pub fn best_match(list: Vec<OnlineLyrics>, secs: u64) -> Option<OnlineLyrics> {
         .filter(|l| l.text().is_some())
         .filter(|l| secs == 0 || (l.duration.0 - secs as f64).abs() <= 5.0)
         .min_by(|a, b| {
-            let da = (a.duration.0 - secs as f64).abs() + if a.synced_lyrics.is_some() { 0.0 } else { 1.0 };
-            let db = (b.duration.0 - secs as f64).abs() + if b.synced_lyrics.is_some() { 0.0 } else { 1.0 };
+            let da = (a.duration.0 - secs as f64).abs()
+                + if a.synced_lyrics.is_some() { 0.0 } else { 1.0 };
+            let db = (b.duration.0 - secs as f64).abs()
+                + if b.synced_lyrics.is_some() { 0.0 } else { 1.0 };
             da.total_cmp(&db)
         })
 }
