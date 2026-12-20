@@ -55,6 +55,8 @@ struct App {
     tints: HashMap<PathBuf, slint::Color>,
     last_pointer: Instant,
     toast_until: Option<Instant>,
+    /// The last message shown, for the smoke-test report.
+    last_message: String,
     has_ytdlp: bool,
     /// Web streams found for links and for songs' videos, by link or song path.
     streams: HashMap<String, Stream>,
@@ -941,7 +943,10 @@ impl App {
     }
 
     fn toast(&mut self, ui: &AppWindow, text: impl Into<SharedString>) {
-        ui.set_status_message(text.into());
+        let text = text.into();
+        eprintln!("waves: {text}");
+        self.last_message = text.to_string();
+        ui.set_status_message(text);
         self.toast_until = Some(Instant::now() + Duration::from_secs(4));
     }
 
@@ -1190,6 +1195,22 @@ impl App {
     fn play_list(&mut self, ui: &AppWindow, tracks: Vec<Track>, start: usize) {
         self.queue.set(tracks, start);
         self.play_current(ui);
+    }
+
+    /// Opens what came on the command line: files play, a web link opens
+    /// like Open link….
+    fn open_args(&mut self, ui: &AppWindow, items: &[PathBuf]) {
+        let link = items
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .find(|s| is_web_link(s));
+        let files: Vec<PathBuf> = items.iter().filter(|p| p.is_file()).cloned().collect();
+        if let Some(link) = link {
+            self.open_link(ui, &link);
+        } else if !files.is_empty() {
+            self.open_files(ui, &files);
+            ui.set_page("now".into());
+        }
     }
 
     fn open_files(&mut self, ui: &AppWindow, paths: &[PathBuf]) {
@@ -1496,9 +1517,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--smoke-test")
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse().ok());
+    // Files to play, and web links (a YouTube link opens like Open link…).
     let files: Vec<PathBuf> = args
         .iter()
-        .filter(|a| !a.starts_with("--") && Path::new(a).is_file())
+        .filter(|a| !a.starts_with("--") && (Path::new(a).is_file() || is_web_link(a)))
         .map(PathBuf::from)
         .collect();
 
@@ -1546,6 +1568,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tints: HashMap::new(),
         last_pointer: Instant::now(),
         toast_until: None,
+        last_message: String::new(),
         has_ytdlp: waves_online::find_ytdlp().is_some(),
         streams: HashMap::new(),
         stream_slot: Arc::default(),
@@ -2191,10 +2214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     app.borrow_mut().load_settings(&ui);
-    if !files.is_empty() {
-        app.borrow_mut().open_files(&ui, &files);
-        ui.set_page("now".into());
-    }
+    app.borrow_mut().open_args(&ui, &files);
     if let Ok(page) = std::env::var("WAVES_START_PAGE") {
         ui.set_page(page.into());
     }
@@ -2324,15 +2344,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         move |list| {
             let Some(ui) = weak.upgrade() else { return };
-            let files: Vec<PathBuf> = list
-                .iter()
-                .map(|s| PathBuf::from(s.as_str()))
-                .filter(|p| p.is_file())
-                .collect();
-            if !files.is_empty() {
-                app.borrow_mut().open_files(&ui, &files);
-                ui.set_page("now".into());
-            }
+            let files: Vec<PathBuf> = list.iter().map(|s| PathBuf::from(s.as_str())).collect();
+            app.borrow_mut().open_args(&ui, &files);
             // Bring the window forward.
             let _ = ui.show();
         }
@@ -2374,12 +2387,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if smoke_secs.is_some() {
         let a = app.borrow();
         let report = format!(
-            "smoke-test: engine=libVLC {} frames={} position_ms={} lyric_line={:?} library_songs={}",
+            "smoke-test: engine=libVLC {} frames={} position_ms={} lyric_line={:?} library_songs={} video={} message={:?}",
             a.engine.version(),
             frames_seen.load(Ordering::Relaxed),
             a.engine.position_ms(),
             a.lyrics.current(),
-            a.songs.len()
+            a.songs.len(),
+            a.engine.has_video(),
+            a.last_message
         );
         println!("{report}");
         if let Ok(path) = std::env::var("WAVES_SMOKE_OUT") {
