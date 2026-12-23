@@ -1,0 +1,9 @@
+[package]
+name = "waves-theme"
+description = "Theme files for Waves: every colour, font, size and corner, from a TOML file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+toml = "1"

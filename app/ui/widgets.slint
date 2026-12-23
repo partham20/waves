@@ -144,7 +144,7 @@ export component Cover inherits Rectangle {
     border-radius: root.round ? self.width / 2 : Theme.cover-radius;
     clip: true;
     background: root.liked ? @linear-gradient(135deg, Theme.accent.darker(0.5) 0%, Theme.accent 100%)
-                           : (Theme.light ? @linear-gradient(160deg, #D9DEE6 0%, #C5CCD7 100%) : @linear-gradient(160deg, #1E293B 0%, #0F172A 100%));
+                           : @linear-gradient(160deg, Theme.placeholder-top 0%, Theme.placeholder-bottom 100%);
     if root.liked: Image {
         source: @image-url("icons/heart-filled.svg");
         width: parent.width * 0.42;
@@ -517,7 +517,7 @@ export component LyricsView inherits Rectangle {
     in property <int> current: -1;
     in property <string> plain;
     in property <bool> has-track;
-    in property <length> text-size: Theme.fs(28);
+    in property <length> text-size: Theme.fs(Theme.lyrics-size);
     // How far down the current line sits (0 top, 1 bottom).
     in property <float> anchor: 0.33;
     /// Shown while lyrics are being looked up online.
@@ -544,7 +544,7 @@ export component LyricsView inherits Rectangle {
                     font-size: root.text-size;
                     font-weight: 800;
                     overflow: elide;
-                    color: i == root.current ? (root.sung != "" ? Theme.text-secondary : Theme.text-primary) : (i < root.current ? Theme.text-muted : Theme.text-secondary);
+                    color: i == root.current ? (root.sung != "" ? Theme.lyric-upcoming : Theme.lyric-current) : (i < root.current ? Theme.lyric-past : Theme.lyric-upcoming);
                     animate color { duration: 250ms; }
                 }
                 // Karaoke: the sung words drawn over the line in the accent colour.
@@ -555,7 +555,7 @@ export component LyricsView inherits Rectangle {
                     font-size: root.text-size;
                     font-weight: 800;
                     overflow: elide;
-                    color: Theme.accent;
+                    color: Theme.lyric-sung;
                 }
                 TouchArea {
                     clicked => { root.line-clicked(i); }

@@ -63,6 +63,7 @@ export component AppWindow inherits Window {
     min-height: 600px;
     background: Theme.base;
     default-font-size: Theme.fs(14);
+    default-font-family: Theme.font-family;
 
     // Pages: "home", "search", "songs", "albums", "artists", "videos", "album",
     // "artist", "playlist", "liked", "now", "queue", "settings"
@@ -170,11 +171,15 @@ export component AppWindow inherits Window {
     in-out property <int> accent-choice;
     in-out property <int> text-size-choice: 1;
     in property <[color]> accent-colours;
+    // Theme files: "None" first, then each file in the themes folder.
+    in property <[string]> theme-files: ["None"];
+    in-out property <int> theme-file-index: 0;
+    in property <string> theme-status;
 
     // Colours for headers: the cover's colour, or plain when that's turned off.
-    property <color> header-tint: Theme.cover-colours ? root.detail-tint : Theme.surface-active;
-    property <color> now-tint: Theme.cover-colours ? root.tint : Theme.surface-active;
-    property <length> bar-height: Theme.sz(84);
+    property <color> header-tint: Theme.cover-tint ? root.detail-tint : Theme.surface-active;
+    property <color> now-tint: Theme.cover-tint ? root.tint : Theme.surface-active;
+    property <length> bar-height: Theme.sz(Theme.player-bar-height);
 
     callback navigate(string);
     callback search-changed(string);
@@ -234,6 +239,9 @@ export component AppWindow inherits Window {
     callback subtitle-track-chosen(int);
     callback load-subtitle();
     callback appearance-changed();
+    callback theme-file-chosen();
+    callback new-theme-file();
+    callback open-themes-folder();
 
     // The standard widgets (buttons, boxes) follow the light or dark theme.
     property <bool> is-light: Theme.light;
@@ -271,7 +279,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     // Home, Search, Videos
                     Rectangle {
-                        background: Theme.background;
+                        background: Theme.sidebar;
                         border-radius: Theme.panel-radius;
                         height: nav.preferred-height;
                         nav := VerticalLayout {
@@ -297,7 +305,7 @@ export component AppWindow inherits Window {
                     // Your library
                     Rectangle {
                         vertical-stretch: 1;
-                        background: Theme.background;
+                        background: Theme.sidebar;
                         border-radius: Theme.panel-radius;
                         clip: true;
                         VerticalLayout {
@@ -365,7 +373,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             y: 0;
                             height: 320px;
-                            background: @linear-gradient(180deg, (Theme.cover-colours ? root.tint : Theme.accent.darker(0.6)).with-alpha(0.55) 0%, Theme.background.with-alpha(0) 100%);
+                            background: @linear-gradient(180deg, (Theme.cover-tint ? root.tint : Theme.accent.darker(0.6)).with-alpha(0.55) 0%, Theme.background.with-alpha(0) 100%);
                         }
                         home-flick := Flickable {
                             content-height: home-col.preferred-height + 24px;
@@ -864,6 +872,27 @@ export component AppWindow inherits Window {
                             checked: root.right-panel;
                             toggled => { root.right-panel = self.checked; root.appearance-changed(); }
                         }
+                        // A theme file changes everything above and more: every colour,
+                        // the font, text and lyrics sizes, corners, the player bar.
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Text { text: "Theme file"; color: Theme.text-secondary; vertical-alignment: center; width: 110px; }
+                            ComboBox {
+                                width: 220px;
+                                model: root.theme-files;
+                                current-index <=> root.theme-file-index;
+                                selected => { root.theme-file-chosen(); }
+                            }
+                            Button { text: "New from this look"; clicked => { root.new-theme-file(); } }
+                            Button { text: "Open themes folder"; clicked => { root.open-themes-folder(); } }
+                        }
+                        Text {
+                            text: root.theme-status != "" ? root.theme-status : "A theme file can change every colour, the font, text and lyrics sizes, corners and the player bar. Choose New from this look, then edit the file in any text editor.";
+                            wrap: word-wrap;
+                            font-size: Theme.fs(12);
+                            color: Theme.text-secondary;
+                        }
 
                         Text { text: "Music folders"; font-size: Theme.fs(20); font-weight: 700; color: Theme.text-primary; }
                         for folder[i] in root.folders: Rectangle {
@@ -1190,7 +1219,7 @@ export component AppWindow inherits Window {
             height: root.bar-height;
             y: root.fullscreen && !root.controls-shown ? root.height : root.height - root.bar-height;
             animate y { duration: 180ms; easing: ease-out; }
-            background: root.fullscreen ? #0B0E14d8 : Theme.base;
+            background: root.fullscreen ? #0B0E14d8 : Theme.player-bar;
             TouchArea { changed mouse-x => { root.pointer-moved(); } }
             HorizontalLayout {
                 padding-left: 16px;
@@ -1353,7 +1382,7 @@ export component AppWindow inherits Window {
                             height: 30px;
                             border-radius: 8px;
                             background: root.rate == r ? Theme.accent : (speed-touch.has-hover ? Theme.surface-hover : Theme.surface-active);
-                            Text { text: r + "×"; color: root.rate == r ? #0B0E14 : Theme.text-primary; font-size: Theme.fs(12); font-weight: 600; }
+                            Text { text: r + "×"; color: root.rate == r ? Theme.on-accent : Theme.text-primary; font-size: Theme.fs(12); font-weight: 600; }
                             speed-touch := TouchArea { mouse-cursor: pointer; clicked => { root.rate = r; root.rate-chosen(r); } }
                         }
                     }
@@ -1374,7 +1403,7 @@ export component AppWindow inherits Window {
             }
 
         if root.name-dialog != "": Rectangle {
-            background: #000000a0;
+            background: Theme.scrim;
             TouchArea { clicked => { root.name-dialog = ""; } }
             Rectangle {
                 width: min(460px, parent.width - 48px);
@@ -1410,7 +1439,7 @@ export component AppWindow inherits Window {
         }
 
         if root.confirm-delete: Rectangle {
-            background: #000000a0;
+            background: Theme.scrim;
             TouchArea { clicked => { root.confirm-delete = false; } }
             Rectangle {
                 width: min(460px, parent.width - 48px);
@@ -1436,7 +1465,7 @@ export component AppWindow inherits Window {
         }
 
         if root.link-open: Rectangle {
-            background: #000000a0;
+            background: Theme.scrim;
             TouchArea { clicked => { root.link-open = false; } }
             Rectangle {
                 width: min(560px, parent.width - 48px);

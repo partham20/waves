@@ -5266,6 +5266,7 @@ dependencies = [
  "waves-lyrics",
  "waves-online",
  "waves-player",
+ "waves-theme",
  "winresource",
 ]
 
@@ -5305,6 +5306,13 @@ version = "0.3.0-beta.1"
 dependencies = [
  "parking_lot",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "waves-theme"
+version = "0.3.0-beta.1"
+dependencies = [
+ "toml",
 ]
 
 [[package]]
