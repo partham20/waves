@@ -106,6 +106,10 @@ struct App {
     lyrics: LyricsSync,
     last_state: PlaybackState,
     scanning: bool,
+    /// A change came in while a scan was running: scan again after it.
+    rescan_pending: bool,
+    /// Watches the music folders; a change there starts a rescan.
+    watcher: Option<waves_library::FolderWatcher>,
 }
 
 /// What a web lookup was for.
@@ -1537,6 +1541,7 @@ impl App {
 fn start_scan(app: &Rc<RefCell<App>>, ui: &AppWindow) {
     let mut a = app.borrow_mut();
     if a.scanning {
+        a.rescan_pending = true;
         return;
     }
     let folders = a.lib.folders().unwrap_or_default();
@@ -1570,6 +1575,26 @@ fn start_scan(app: &Rc<RefCell<App>>, ui: &AppWindow) {
             }
         });
     });
+}
+
+/// Watches the music folders (again, after they change), so files added,
+/// changed or removed outside Waves are picked up by a rescan once things
+/// have been quiet for a couple of seconds.
+fn watch_music_folders(app: &Rc<RefCell<App>>, ui: &AppWindow) {
+    let mut a = app.borrow_mut();
+    a.watcher = None;
+    let folders = a.lib.folders().unwrap_or_default();
+    if folders.is_empty() {
+        return;
+    }
+    let weak = ui.as_weak();
+    match waves_library::watch_folders(&folders, Duration::from_secs(2), move || {
+        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_rescan());
+    }) {
+        Ok(w) => a.watcher = Some(w),
+        // Not fatal: Rescan still works by hand.
+        Err(e) => wlog!("folder watch failed: {e}"),
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1673,6 +1698,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lyrics: LyricsSync::default(),
         last_state: PlaybackState::Idle,
         scanning: false,
+        rescan_pending: false,
+        watcher: None,
     }));
     app.borrow_mut().reload_library(&ui);
 
@@ -2097,6 +2124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.borrow_mut().reload_library(&ui);
                 start_scan(&app, &ui);
+                watch_music_folders(&app, &ui);
             }
         }
     });
@@ -2115,6 +2143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 start_scan(&app, &ui);
                 app.borrow_mut().reload_library(&ui);
+                watch_music_folders(&app, &ui);
             }
         }
     });
@@ -2132,11 +2161,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
-                let mut a = app.borrow_mut();
-                a.scanning = false;
-                a.images.clear();
-                a.reload_library(&ui);
-                a.start_thumbnails(&ui);
+                let again = {
+                    let mut a = app.borrow_mut();
+                    a.scanning = false;
+                    a.images.clear();
+                    a.reload_library(&ui);
+                    a.start_thumbnails(&ui);
+                    std::mem::take(&mut a.rescan_pending)
+                };
+                if again {
+                    start_scan(&app, &ui);
+                }
             }
         }
     });
@@ -2289,6 +2324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_page(page.into());
     }
     start_scan(&app, &ui);
+    watch_music_folders(&app, &ui);
     {
         // yt-dlp takes a moment to start, so ask for its version off the UI thread.
         let weak = ui.as_weak();

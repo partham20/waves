@@ -14,7 +14,7 @@ Waves is written in Rust. The earlier C++/Qt version is kept on the [`cpp-legacy
 | Playback | libVLC 3, through a small hand-written FFI behind a `MediaEngine` trait |
 | Video | libVLC memory callbacks, RGBA frames drawn by Slint inside the window |
 | Lyrics | `crates/lyrics`: LRC parser + sync driven by the player clock |
-| Library | `crates/library` (next): lofty tags, rusqlite, notify |
+| Library | `crates/library`: lofty tags, rusqlite, notify (folder watching) |
 
 Workspace: `crates/lyrics`, `crates/player-core`, `crates/library`, `app`.
 
@@ -25,7 +25,7 @@ Working now:
 - **Layout:** a Home page (greeting, quick picks, Jump back in, your playlists, albums, artists), a Your Library panel on the left with Playlists, Albums and Artists filters, and a Now playing panel on the right with the cover, lyrics and what's next. Search covers songs, albums and artists.
 - **Appearance:** in Settings, pick the Dark, Black or Light theme, an accent colour (or take it from the album cover), text size and rounded or square corners, and turn the cover-coloured background and the right panel on or off.
 - **Liked Songs:** the heart on any song, the player bar or the Now playing panel adds it to Liked Songs.
-- **Library:** pick your music folders; Waves reads tags and covers (lofty) into a local SQLite database. Songs, Albums and Artists views, album and artist pages, search.
+- **Library:** pick your music folders; Waves reads tags and covers (lofty) into a local SQLite database. Songs, Albums and Artists views, album and artist pages, search. Waves watches the folders, so songs you add, change or delete outside Waves show up by themselves a couple of seconds later (Rescan still works by hand).
 - **Now playing:** big cover, synced `.lrc` lyrics (click a line to jump), background tinted from the cover.
 - **Queue:** shuffle, repeat, repeat-one, a Queue page to jump, remove or clear. Right-click any song for Play next, Add to queue, Go to album, Go to artist, Show in folder.
 - **Video:** plays inside the window; double-click or press F for full screen, where the controls hide after a moment. Go to another page and it keeps playing in the Now playing panel.

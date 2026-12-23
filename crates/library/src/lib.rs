@@ -1,4 +1,4 @@
-//! Waves' music library: folders to watch, tags and cover art (lofty), and
+//! Waves' music library: folders to watch (notify), tags and cover art (lofty), and
 //! the SQLite database the UI reads from.
 
 mod color;
@@ -6,6 +6,7 @@ mod db;
 mod model;
 mod scan;
 mod video;
+mod watch;
 
 pub use color::{cover_tint, tint_from_pixels, Rgb};
 pub use db::{Library, LibraryError, Sort, TrackFilter};
@@ -14,6 +15,7 @@ pub use scan::{
     read_cover, read_track, save_thumbnail, scan, thumbnail_path, ScanReport, AUDIO_EXTENSIONS,
 };
 pub use video::{find_video, VIDEO_EXTENSIONS};
+pub use watch::{is_relevant, watch_folders, FolderWatcher};
 
 /// Where Waves keeps its database and caches.
 pub struct Paths {
