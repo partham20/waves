@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lyrics", "crates/player-core", "crates/library", "crates/online", "app"]
+members = ["crates/lyrics", "crates/player-core", "crates/library", "crates/online", "crates/theme", "app"]
 
 [workspace.package]
 version = "0.3.0-beta.1"
@@ -14,6 +14,7 @@ waves-lyrics = { path = "crates/lyrics" }
 waves-player = { path = "crates/player-core" }
 waves-library = { path = "crates/library" }
 waves-online = { path = "crates/online" }
+waves-theme = { path = "crates/theme" }
 
 [profile.release]
 lto = "thin"

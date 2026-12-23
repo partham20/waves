@@ -23,6 +23,8 @@ pub struct Paths {
     pub covers: std::path::PathBuf,
     /// Lyrics found online, kept so they're only looked up once.
     pub lyrics: std::path::PathBuf,
+    /// Theme files (`*.toml`) to pick from in Settings > Appearance.
+    pub themes: std::path::PathBuf,
 }
 
 /// Where lyrics found online for a song are kept: `<sha1>.lrc`, or
@@ -51,10 +53,12 @@ impl Paths {
         let _ = std::fs::create_dir_all(&data);
         let _ = std::fs::create_dir_all(cache.join("covers"));
         let _ = std::fs::create_dir_all(data.join("lyrics"));
+        let _ = std::fs::create_dir_all(data.join("themes"));
         Paths {
             database: data.join("library.sqlite"),
             covers: cache.join("covers"),
             lyrics: data.join("lyrics"),
+            themes: data.join("themes"),
         }
     }
 }

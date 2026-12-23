@@ -110,6 +110,14 @@ struct App {
     rescan_pending: bool,
     /// Watches the music folders; a change there starts a rescan.
     watcher: Option<waves_library::FolderWatcher>,
+    /// The theme file chosen in Settings > Appearance, if any.
+    theme_path: Option<PathBuf>,
+    /// The last version of it that read cleanly.
+    theme: Option<waves_theme::ThemeFile>,
+    /// When the theme file was last changed and last looked at, so saving
+    /// it in an editor shows the change at once.
+    theme_mtime: Option<std::time::SystemTime>,
+    theme_checked: Instant,
 }
 
 /// What a web lookup was for.
@@ -159,6 +167,99 @@ fn bright_accent(c: slint::Color) -> slint::Color {
     slint::Color::from_rgb_f32(lift(r), lift(g), lift(b))
 }
 
+fn rgba(c: slint::Color) -> waves_theme::Rgba {
+    waves_theme::Rgba {
+        r: c.red(),
+        g: c.green(),
+        b: c.blue(),
+        a: c.alpha(),
+    }
+}
+
+fn color(c: waves_theme::Rgba) -> slint::Color {
+    slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
+}
+
+/// What Settings shows under the theme list after reading a file.
+fn theme_status(name: &str, warnings: &[String]) -> String {
+    match warnings.len() {
+        0 => format!("Using {name}. Save it in any text editor and Waves updates at once."),
+        n => format!(
+            "Using {name}, skipping {n} {}: {}",
+            if n == 1 { "line" } else { "lines" },
+            warnings.join("; ")
+        ),
+    }
+}
+
+/// Sets every value the window draws with.
+fn push_palette(t: &Theme, p: &waves_theme::Palette) {
+    t.set_light(p.light);
+    t.set_cover_tint(p.cover_colours);
+    t.set_accent(color(p.accent));
+    t.set_on_accent(color(p.on_accent));
+    t.set_base(color(p.base));
+    t.set_background(color(p.background));
+    t.set_sidebar(color(p.sidebar));
+    t.set_surface(color(p.surface));
+    t.set_surface_hover(color(p.surface_hover));
+    t.set_surface_active(color(p.surface_active));
+    t.set_player_bar(color(p.player_bar));
+    t.set_border(color(p.border));
+    t.set_text_primary(color(p.text_primary));
+    t.set_text_secondary(color(p.text_secondary));
+    t.set_text_muted(color(p.text_muted));
+    t.set_scrim(color(p.scrim));
+    t.set_placeholder_top(color(p.placeholder_top));
+    t.set_placeholder_bottom(color(p.placeholder_bottom));
+    t.set_lyric_current(color(p.lyric_current));
+    t.set_lyric_sung(color(p.lyric_sung));
+    t.set_lyric_past(color(p.lyric_past));
+    t.set_lyric_upcoming(color(p.lyric_upcoming));
+    t.set_font_family(p.font_family.clone().into());
+    t.set_scale(p.scale);
+    t.set_lyrics_size(p.lyrics_size);
+    t.set_player_bar_height(p.player_bar_height);
+    t.set_radius(p.radius);
+    t.set_panel_radius(p.panel_radius);
+    t.set_cover_radius(p.cover_radius);
+}
+
+/// The values on screen now, to write them out as a theme file.
+fn read_palette(t: &Theme) -> waves_theme::Palette {
+    waves_theme::Palette {
+        light: t.get_light(),
+        accent: rgba(t.get_accent()),
+        on_accent: rgba(t.get_on_accent()),
+        base: rgba(t.get_base()),
+        background: rgba(t.get_background()),
+        sidebar: rgba(t.get_sidebar()),
+        surface: rgba(t.get_surface()),
+        surface_hover: rgba(t.get_surface_hover()),
+        surface_active: rgba(t.get_surface_active()),
+        player_bar: rgba(t.get_player_bar()),
+        border: rgba(t.get_border()),
+        text_primary: rgba(t.get_text_primary()),
+        text_secondary: rgba(t.get_text_secondary()),
+        text_muted: rgba(t.get_text_muted()),
+        scrim: rgba(t.get_scrim()),
+        placeholder_top: rgba(t.get_placeholder_top()),
+        placeholder_bottom: rgba(t.get_placeholder_bottom()),
+        lyric_current: rgba(t.get_lyric_current()),
+        lyric_sung: rgba(t.get_lyric_sung()),
+        lyric_past: rgba(t.get_lyric_past()),
+        lyric_upcoming: rgba(t.get_lyric_upcoming()),
+        font_family: t.get_font_family().to_string(),
+        scale: t.get_scale(),
+        lyrics_size: t.get_lyrics_size(),
+        radius: t.get_radius(),
+        panel_radius: t.get_panel_radius(),
+        cover_radius: t.get_cover_radius(),
+        player_bar_height: t.get_player_bar_height(),
+        cover_colours: t.get_cover_tint(),
+    }
+}
+
 const DEFAULT_TINT: slint::Color = slint::Color::from_rgb_u8(40, 48, 64);
 
 /// Opens the system file manager with the file selected.
@@ -183,6 +284,17 @@ fn show_in_folder(path: &Path) {
             let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
         }
     }
+}
+
+/// Opens a folder in the system file manager.
+fn open_folder(dir: &Path) {
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+    let _ = std::process::Command::new(program).arg(dir).spawn();
 }
 
 fn library_error(ui: &AppWindow, e: impl std::fmt::Display) {
@@ -1322,19 +1434,145 @@ impl App {
 
     fn accent_from_cover(&self, ui: &AppWindow) -> bool {
         ui.get_accent_choice() as usize >= ACCENTS.len()
+            || self.theme.as_ref().is_some_and(|t| t.accent_from_cover())
     }
 
-    /// Turns the Appearance choices into Theme values.
+    /// Turns the Appearance choices, and then the theme file over them,
+    /// into the values everything draws with.
     fn apply_theme(&self, ui: &AppWindow) {
         let theme = ui.global::<Theme>();
+        let cover = rgba(bright_accent(ui.get_tint()));
+        let mut p = waves_theme::Palette::preset(waves_theme::Base::from_index(theme.get_mode()));
         let choice = ui.get_accent_choice().max(0) as usize;
-        let accent = match ACCENTS.get(choice) {
-            Some(&(r, g, b)) => slint::Color::from_rgb_u8(r, g, b),
-            None => bright_accent(ui.get_tint()),
+        p.accent = match ACCENTS.get(choice) {
+            Some(&(r, g, b)) => waves_theme::Rgba::rgb(r, g, b),
+            None => cover,
         };
-        theme.set_accent(accent);
-        let size = ui.get_text_size_choice().clamp(0, 2) as usize;
-        theme.set_scale(TEXT_SCALES[size]);
+        p.scale = TEXT_SCALES[ui.get_text_size_choice().clamp(0, 2) as usize];
+        if !theme.get_rounded() {
+            p.square_corners();
+        }
+        p.cover_colours = theme.get_cover_colours();
+        if let Some(file) = &self.theme {
+            file.apply(&mut p, cover);
+        } else {
+            p.lyric_sung = p.accent;
+        }
+        push_palette(&theme, &p);
+    }
+
+    /// The theme files in the themes folder, by name.
+    fn theme_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&self.paths.themes)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        files
+    }
+
+    /// Fills the Theme file list in Settings: "None", then each file.
+    fn refresh_theme_list(&self, ui: &AppWindow) {
+        let files = self.theme_files();
+        let names: Vec<SharedString> = std::iter::once("None".into())
+            .chain(files.iter().map(|p| {
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+                    .into()
+            }))
+            .collect();
+        let index = self
+            .theme_path
+            .as_ref()
+            .and_then(|t| files.iter().position(|p| p == t))
+            .map(|i| i as i32 + 1)
+            .unwrap_or(0);
+        ui.set_theme_files(ModelRc::new(VecModel::from(names)));
+        ui.set_theme_file_index(index);
+    }
+
+    /// Reads the chosen theme file again. A file with a mistake in its
+    /// syntax keeps the last good version showing, and says where.
+    fn load_theme(&mut self, ui: &AppWindow) {
+        let Some(path) = self.theme_path.clone() else {
+            self.theme = None;
+            self.theme_mtime = None;
+            ui.set_theme_status(SharedString::new());
+            return;
+        };
+        self.theme_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                ui.set_theme_status(format!("Couldn't read {name}: {e}").into());
+                return;
+            }
+        };
+        match waves_theme::ThemeFile::parse(&text) {
+            Ok(t) => {
+                let status = theme_status(&name, &t.warnings);
+                self.theme = Some(t);
+                ui.set_theme_status(status.into());
+            }
+            Err(e) => ui.set_theme_status(
+                format!("{name}, {e}. Showing the last version that worked.").into(),
+            ),
+        }
+    }
+
+    /// Picks up a theme file saved in an editor; looks about once a second.
+    fn check_theme_file(&mut self, ui: &AppWindow) {
+        if self.theme_checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.theme_checked = Instant::now();
+        let Some(path) = &self.theme_path else { return };
+        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if mtime != self.theme_mtime {
+            self.load_theme(ui);
+            self.apply_theme(ui);
+        }
+    }
+
+    /// Writes the current look as a new theme file, chooses it and opens
+    /// the themes folder, so it's ready to edit.
+    fn new_theme_file(&mut self, ui: &AppWindow) {
+        let theme = ui.global::<Theme>();
+        let base = waves_theme::Base::from_index(theme.get_mode());
+        let text = read_palette(&theme).to_theme_file(base);
+        let _ = std::fs::create_dir_all(&self.paths.themes);
+        let path = (1..)
+            .map(|n| {
+                self.paths.themes.join(if n == 1 {
+                    "my-theme.toml".to_string()
+                } else {
+                    format!("my-theme-{n}.toml")
+                })
+            })
+            .find(|p| !p.exists())
+            .unwrap();
+        if let Err(e) = std::fs::write(&path, text) {
+            ui.set_theme_status(format!("Couldn't write the theme file: {e}").into());
+            return;
+        }
+        self.theme_path = Some(path.clone());
+        self.load_theme(ui);
+        self.refresh_theme_list(ui);
+        self.apply_theme(ui);
+        self.mark_settings();
+        show_in_folder(&path);
     }
 
     fn mark_settings(&mut self) {
@@ -1375,6 +1613,14 @@ impl App {
                 (ui.global::<Theme>().get_cover_colours() as u8).to_string(),
             ),
             ("right_panel", (ui.get_right_panel() as u8).to_string()),
+            (
+                "theme_file",
+                self.theme_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
         ];
         let _ = self.lib.transaction(|lib| {
             for (k, v) in &pairs {
@@ -1399,6 +1645,7 @@ impl App {
             "rounded",
             "cover_colours",
             "right_panel",
+            "theme_file",
         ]
         .into_iter()
         .filter_map(|k| self.lib.setting(k).ok().flatten().map(|v| (k, v)))
@@ -1493,6 +1740,12 @@ impl App {
                 .clamp(0, 2),
         );
         ui.set_right_panel(get("right_panel").as_deref() != Some("0"));
+        self.theme_path = get("theme_file")
+            .filter(|n| !n.is_empty())
+            .map(|n| self.paths.themes.join(n))
+            .filter(|p| p.is_file());
+        self.load_theme(ui);
+        self.refresh_theme_list(ui);
         self.apply_theme(ui);
         self.online_lyrics = get("online_lyrics").as_deref() != Some("0");
         ui.set_online_lyrics(self.online_lyrics);
@@ -1736,6 +1989,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         scanning: false,
         rescan_pending: false,
         watcher: None,
+        theme_path: None,
+        theme: None,
+        theme_mtime: None,
+        theme_checked: Instant::now(),
     }));
     app.borrow_mut().reload_library(&ui);
 
@@ -2331,6 +2588,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    ui.on_theme_file_chosen(with_app!(ui, a, {
+        let i = ui.get_theme_file_index();
+        let files = a.theme_files();
+        a.theme_path = (i > 0)
+            .then(|| files.get(i as usize - 1).cloned())
+            .flatten();
+        a.load_theme(&ui);
+        a.apply_theme(&ui);
+        a.mark_settings();
+    }));
+    ui.on_new_theme_file(with_app!(ui, a, {
+        a.new_theme_file(&ui);
+    }));
+    ui.on_open_themes_folder({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let a = app.borrow();
+                let _ = std::fs::create_dir_all(&a.paths.themes);
+                a.refresh_theme_list(&ui);
+                match &a.theme_path {
+                    Some(p) => show_in_folder(p),
+                    None => open_folder(&a.paths.themes),
+                }
+            }
+        }
+    });
     ui.on_nudge_lyrics({
         let app = app.clone();
         let weak = ui.as_weak();
@@ -2417,6 +2702,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     a.save_settings(&ui);
                 }
+                a.check_theme_file(&ui);
                 if a.toast_until.is_some_and(|t| Instant::now() > t) {
                     a.toast_until = None;
                     ui.set_status_message(SharedString::new());

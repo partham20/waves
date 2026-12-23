@@ -23,7 +23,7 @@ Workspace: `crates/lyrics`, `crates/player-core`, `crates/library`, `app`.
 Working now:
 
 - **Layout:** a Home page (greeting, quick picks, Jump back in, your playlists, albums, artists), a Your Library panel on the left with Playlists, Albums and Artists filters, and a Now playing panel on the right with the cover, lyrics and what's next. Search covers songs, albums and artists.
-- **Appearance:** in Settings, pick the Dark, Black or Light theme, an accent colour (or take it from the album cover), text size and rounded or square corners, and turn the cover-coloured background and the right panel on or off.
+- **Appearance:** in Settings, pick the Dark, Black or Light theme, an accent colour (or take it from the album cover), text size and rounded or square corners, and turn the cover-coloured background and the right panel on or off. For everything else there are **theme files** (below).
 - **Liked Songs:** the heart on any song, the player bar or the Now playing panel adds it to Liked Songs.
 - **Library:** pick your music folders; Waves reads tags and covers (lofty) into a local SQLite database. Songs, Albums and Artists views, album and artist pages, search. Waves watches the folders, so songs you add, change or delete outside Waves show up by themselves a couple of seconds later (Rescan still works by hand).
 - **Now playing:** big cover, synced `.lrc` lyrics (click a line to jump), background tinted from the cover. Lyrics a little early or late? **Sooner** and **Later** move them half a second at a time, and Waves remembers it for that song.
@@ -47,6 +47,39 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 - **Word-by-word lyrics:** `.lrc` files with word timings (`<mm:ss.xx>word`, "enhanced LRC") light up each word as it's sung.
 - **One window:** opening a file while Waves is running (Open with, or double-click) plays it in the open window. Start with `--new-window` for a second one.
 - **Installer:** `Waves-Setup-<version>.exe` installs for your user only (no administrator prompt), with a Start menu entry, an optional desktop shortcut and "Open with Waves" for music and video files. Uninstall from Windows Settings.
+
+## Themes
+
+A theme file can change every colour Waves draws with, the font, text and lyrics sizes, the corners and the player bar's height. In **Settings > Appearance**, choose **New from this look**: Waves writes the current look into `my-theme.toml` in its themes folder, with every setting and a note on each, and opens the folder. Edit it in any text editor and save: Waves updates at once. Choose a theme from the **Theme file** list, or **None** to go back to the Appearance settings.
+
+A theme only needs the lines it changes; the rest comes from Appearance:
+
+```toml
+base = "dark"                # start from "dark", "black" or "light"
+
+[colors]
+accent = "#ff5577"           # or "cover" for the album art's colour
+background = "#15161a"
+lyric-current = "#ffffff"
+lyric-past = "#55565c"
+
+[fonts]
+family = "JetBrains Mono"    # "" for the system font
+scale = 1.1
+lyrics-size = 36
+
+[shape]
+radius = 0
+cover-radius = 0
+
+[layout]
+player-bar-height = 64
+cover-colours = false
+```
+
+Colours: `accent`, `on-accent`, `base`, `background`, `sidebar`, `surface`, `surface-hover`, `surface-active`, `player-bar`, `border`, `text`, `text-secondary`, `text-muted`, `scrim`, `placeholder-top`, `placeholder-bottom`, `lyric-current`, `lyric-sung`, `lyric-past`, `lyric-upcoming`. A line Waves can't use is skipped and named under the list in Settings; a file with a syntax mistake keeps the last version that worked showing.
+
+The themes folder is `%APPDATA%\Waves\data\themes` on Windows and `~/.local/share/waves/themes` on Linux.
 
 ## Running on Windows
 

@@ -1,37 +1,55 @@
-// Waves' look. Everything that draws reads its colours, sizes and corners
-// from here, and Settings > Appearance changes them (saved by the app).
+// Waves' look. Everything that draws reads its colours, sizes, corners and
+// font from here. The app fills these in from Settings > Appearance and,
+// when one is chosen, a theme file (see crates/theme), so every value can
+// be changed without touching the UI code.
 
 export global Theme {
+    // Settings > Appearance choices (the app turns them into the values below).
     // 0 dark, 1 black (OLED), 2 light
     in-out property <int> mode: 0;
-    in-out property <color> accent: #22D3EE;
-    // Text and controls get bigger or smaller with this (0.9, 1, 1.15).
-    in-out property <float> scale: 1;
     in-out property <bool> rounded: true;
-    // Backgrounds take their colour from the album cover.
+    // Backgrounds take their colour from the album cover (the setting).
     in-out property <bool> cover-colours: true;
 
-    out property <bool> light: mode == 2;
-    // The frame behind the panels, and the panels themselves.
-    out property <color> base: mode == 2 ? #E6E9EE : (mode == 1 ? #000000 : #05070A);
-    out property <color> background: mode == 2 ? #FFFFFF : (mode == 1 ? #000000 : #10141B);
-    out property <color> sidebar: self.background;
-    out property <color> surface: mode == 2 ? #F1F3F6 : (mode == 1 ? #0E0F11 : #181D26);
-    out property <color> surface-hover: mode == 2 ? #E7EAEF : (mode == 1 ? #17191C : #202634);
-    out property <color> surface-active: mode == 2 ? #DCE1E8 : (mode == 1 ? #22252A : #2A3242);
-    out property <color> player-bar: self.base;
-    out property <color> border: mode == 2 ? #D5DAE1 : (mode == 1 ? #1A1C20 : #232A37);
-    out property <color> text-primary: mode == 2 ? #10141A : #EEF2F5;
-    out property <color> text-secondary: mode == 2 ? #4F5A68 : #A3AEBA;
-    out property <color> text-muted: mode == 2 ? #8A94A1 : #5E6A78;
+    // ---- What everything draws with (set by the app; dark defaults here)
+    in-out property <bool> light: false;
+    in-out property <bool> cover-tint: true;
+    in-out property <color> accent: #22D3EE;
     // Text drawn on the accent colour (the big play button).
-    out property <color> on-accent: #0B0E14;
+    in-out property <color> on-accent: #0B0E14;
+    // The frame behind the panels, and the panels themselves.
+    in-out property <color> base: #05070A;
+    in-out property <color> background: #10141B;
+    in-out property <color> sidebar: #10141B;
+    in-out property <color> surface: #181D26;
+    in-out property <color> surface-hover: #202634;
+    in-out property <color> surface-active: #2A3242;
+    in-out property <color> player-bar: #05070A;
+    in-out property <color> border: #232A37;
+    in-out property <color> text-primary: #EEF2F5;
+    in-out property <color> text-secondary: #A3AEBA;
+    in-out property <color> text-muted: #5E6A78;
     // Shade laid over pictures and video so text on them stays readable.
-    out property <color> scrim: #000000a8;
+    in-out property <color> scrim: #000000a8;
+    // A cover that has no picture.
+    in-out property <color> placeholder-top: #1E293B;
+    in-out property <color> placeholder-bottom: #0F172A;
+    // Lyrics
+    in-out property <color> lyric-current: #EEF2F5;
+    in-out property <color> lyric-sung: #22D3EE;
+    in-out property <color> lyric-past: #5E6A78;
+    in-out property <color> lyric-upcoming: #A3AEBA;
 
-    out property <length> radius: rounded ? 10px : 2px;
-    out property <length> panel-radius: rounded ? 12px : 0px;
-    out property <length> cover-radius: rounded ? 6px : 0px;
+    // "" uses the system font.
+    in-out property <string> font-family: "";
+    // Text and controls get bigger or smaller with this.
+    in-out property <float> scale: 1;
+    in-out property <float> lyrics-size: 28;
+    in-out property <float> player-bar-height: 84;
+
+    in-out property <length> radius: 10px;
+    in-out property <length> panel-radius: 12px;
+    in-out property <length> cover-radius: 6px;
 
     // A font size, scaled: font-size: Theme.fs(14);
     public pure function fs(n: float) -> length {
