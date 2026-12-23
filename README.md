@@ -50,7 +50,7 @@ Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Ri
 
 ## Themes
 
-A theme file can change every colour Waves draws with, the font, text and lyrics sizes, the corners and the player bar's height. In **Settings > Appearance**, choose **New from this look**: Waves writes the current look into `my-theme.toml` in its themes folder, with every setting and a note on each, and opens the folder. Edit it in any text editor and save: Waves updates at once. Choose a theme from the **Theme file** list, or **None** to go back to the Appearance settings.
+A theme file can change every colour Waves draws with, the font, text and lyrics sizes, the corners and the player bar's height. In **Settings > Appearance**, choose **New from this look**: Waves writes the current look into `my-theme.toml` in its themes folder, with every setting and a note on each, and opens the folder. Edit it in any text editor and save: Waves updates at once. Choose a theme from the **Theme file** list, or **None** to go back to the Appearance settings. Or choose **Edit in Waves**: a page lists every colour with its swatch, the font and every size, and each change is saved to the theme file as you make it.
 
 A theme only needs the lines it changes; the rest comes from Appearance:
 

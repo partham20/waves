@@ -7,6 +7,23 @@ import {
 
 export { Theme, LyricRow, SongRow, CardRow }
 
+// One colour in the theme editor.
+export struct ThemeColorRow {
+    key: string,
+    note: string,
+    value: color,
+    hex: string,
+}
+
+// One size in the theme editor.
+export struct ThemeNumberRow {
+    key: string,
+    label: string,
+    value: float,
+    minimum: float,
+    maximum: float,
+}
+
 export struct VideoRow {
     title: string,
     duration: string,
@@ -175,6 +192,12 @@ export component AppWindow inherits Window {
     in property <[string]> theme-files: ["None"];
     in-out property <int> theme-file-index: 0;
     in property <string> theme-status;
+    // The theme editor (page "theme").
+    in property <[ThemeColorRow]> theme-colors;
+    in property <[ThemeNumberRow]> theme-numbers;
+    in property <string> theme-font;
+    in property <bool> theme-accent-cover;
+    in property <string> theme-editing-name;
 
     // Colours for headers: the cover's colour, or plain when that's turned off.
     property <color> header-tint: Theme.cover-tint ? root.detail-tint : Theme.surface-active;
@@ -242,6 +265,12 @@ export component AppWindow inherits Window {
     callback theme-file-chosen();
     callback new-theme-file();
     callback open-themes-folder();
+    callback open-theme-editor();
+    callback theme-color-edited(int, string);
+    callback theme-number-edited(int, float);
+    callback theme-font-edited(string);
+    // "accent-cover", "cover-colours" or "light-controls"
+    callback theme-flag-edited(string, bool);
 
     // The standard widgets (buttons, boxes) follow the light or dark theme.
     property <bool> is-light: Theme.light;
@@ -808,6 +837,90 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    // ---- Theme editor: every value of the theme file, saved as you go
+                    if !root.show-video && root.page == "theme": ScrollView {
+                        VerticalLayout {
+                            padding: Theme.sz(24);
+                            spacing: 12px;
+                            alignment: start;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                PageTitle { title: "Edit theme"; subtitle: "Saved to " + root.theme-editing-name + " as you change it. Colours take #rrggbb or #rrggbbaa: press Enter to use one."; }
+                                VerticalLayout { alignment: start; Button { text: "Done"; clicked => { root.navigate("settings"); } } }
+                            }
+                            Text { text: root.theme-status; wrap: word-wrap; font-size: Theme.fs(12); color: Theme.text-secondary; visible: root.theme-status != ""; }
+
+                            Text { text: "Colours"; font-size: Theme.fs(20); font-weight: 700; color: Theme.text-primary; }
+                            CheckBox {
+                                text: "Accent colour from the album art";
+                                checked: root.theme-accent-cover;
+                                toggled => { root.theme-flag-edited("accent-cover", self.checked); }
+                            }
+                            for row[i] in root.theme-colors: HorizontalLayout {
+                                spacing: 12px;
+                                height: Theme.sz(40);
+                                Rectangle {
+                                    width: Theme.sz(28);
+                                    height: Theme.sz(28);
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: Theme.radius / 2;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    background: row.value;
+                                }
+                                Text { text: row.key; width: Theme.sz(150); vertical-alignment: center; color: Theme.text-primary; }
+                                LineEdit {
+                                    width: Theme.sz(130);
+                                    text: row.hex;
+                                    enabled: !(row.key == "accent" && root.theme-accent-cover);
+                                    accepted(t) => { root.theme-color-edited(i, t); }
+                                }
+                                Text { text: row.note; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs(12); overflow: elide; horizontal-stretch: 1; }
+                            }
+
+                            Text { text: "Font"; font-size: Theme.fs(20); font-weight: 700; color: Theme.text-primary; }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+                                Text { text: "Family"; width: Theme.sz(150); vertical-alignment: center; color: Theme.text-primary; }
+                                LineEdit {
+                                    width: Theme.sz(260);
+                                    text: root.theme-font;
+                                    placeholder-text: "System font";
+                                    accepted(t) => { root.theme-font-edited(t); }
+                                }
+                                Text { text: "a font installed on this computer; press Enter"; vertical-alignment: center; color: Theme.text-secondary; font-size: Theme.fs(12); }
+                            }
+
+                            Text { text: "Sizes"; font-size: Theme.fs(20); font-weight: 700; color: Theme.text-primary; }
+                            for row[i] in root.theme-numbers: HorizontalLayout {
+                                spacing: 12px;
+                                height: Theme.sz(40);
+                                Text { text: row.label; width: Theme.sz(150); vertical-alignment: center; color: Theme.text-primary; }
+                                size-slider := Slider {
+                                    width: Theme.sz(260);
+                                    minimum: row.minimum;
+                                    maximum: row.maximum;
+                                    value: row.value;
+                                    changed(v) => { root.theme-number-edited(i, v); }
+                                }
+                                Text { text: row.key == "scale" ? (round(size-slider.value * 100) / 100) + "×" : round(size-slider.value) + " px"; vertical-alignment: center; color: Theme.text-secondary; }
+                            }
+
+                            Text { text: "Layout"; font-size: Theme.fs(20); font-weight: 700; color: Theme.text-primary; }
+                            CheckBox {
+                                text: "Colour backgrounds from the album cover";
+                                checked: Theme.cover-tint;
+                                toggled => { root.theme-flag-edited("cover-colours", self.checked); }
+                            }
+                            CheckBox {
+                                text: "Light checkboxes, lists and menus";
+                                checked: Theme.light;
+                                toggled => { root.theme-flag-edited("light-controls", self.checked); }
+                            }
+                        }
+                    }
+
                     if !root.show-video && root.page == "settings": ScrollView {
                         VerticalLayout {
                         padding: Theme.sz(24);
@@ -884,6 +997,7 @@ export component AppWindow inherits Window {
                                 current-index <=> root.theme-file-index;
                                 selected => { root.theme-file-chosen(); }
                             }
+                            Button { text: "Edit in Waves"; clicked => { root.open-theme-editor(); } }
                             Button { text: "New from this look"; clicked => { root.new-theme-file(); } }
                             Button { text: "Open themes folder"; clicked => { root.open-themes-folder(); } }
                         }

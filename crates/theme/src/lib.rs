@@ -220,6 +220,12 @@ impl Palette {
     /// The whole palette as a theme file, with every key and a note on each,
     /// to start a theme of your own from the current look.
     pub fn to_theme_file(&self, base: Base) -> String {
+        self.to_theme_file_opts(base, false)
+    }
+
+    /// As [`to_theme_file`](Self::to_theme_file); with `accent_from_cover`
+    /// the accent is written as `"cover"`, so it keeps following the album art.
+    pub fn to_theme_file_opts(&self, base: Base, accent_from_cover: bool) -> String {
         let mut s = String::new();
         let _ = writeln!(
             s,
@@ -237,8 +243,26 @@ impl Palette {
         let _ = writeln!(s, "base = \"{}\"\n", base.name());
         let _ = writeln!(s, "[colors]");
         for (key, note) in COLOR_KEYS {
-            let value = self.color(key).map(Rgba::to_hex).unwrap_or_default();
-            let _ = writeln!(s, "{key} = \"{value}\"{}# {note}", pad(key, &value));
+            let value = if *key == "accent" && accent_from_cover {
+                "cover".to_string()
+            } else {
+                self.color(key).map(Rgba::to_hex).unwrap_or_default()
+            };
+            // Lyric colours that only follow another colour stay commented
+            // out, so they keep following it.
+            let follows = match *key {
+                "lyric-current" => Some(self.text_primary),
+                "lyric-sung" => Some(self.accent),
+                "lyric-past" => Some(self.text_muted),
+                "lyric-upcoming" => Some(self.text_secondary),
+                _ => None,
+            };
+            let hash = if follows.is_some() && follows == self.color(key) {
+                "# "
+            } else {
+                ""
+            };
+            let _ = writeln!(s, "{hash}{key} = \"{value}\"{}# {note}", pad(key, &value));
         }
         let _ = writeln!(s, "\n[fonts]");
         let _ = writeln!(
@@ -292,7 +316,8 @@ impl Palette {
         s
     }
 
-    fn color(&self, key: &str) -> Option<Rgba> {
+    /// A colour by its theme-file key (`"text"`, `"lyric-sung"`…).
+    pub fn color(&self, key: &str) -> Option<Rgba> {
         Some(match key {
             "accent" => self.accent,
             "on-accent" => self.on_accent,
@@ -316,6 +341,47 @@ impl Palette {
             "lyric-upcoming" => self.lyric_upcoming,
             _ => return None,
         })
+    }
+
+    /// Sets a colour by its theme-file key; false for an unknown key.
+    pub fn set_color(&mut self, key: &str, value: Rgba) -> bool {
+        match self.color_mut(key) {
+            Some(slot) => {
+                *slot = value;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A size by its theme-file key (`"scale"`, `"radius"`…), and its range.
+    pub fn number(&self, key: &str) -> Option<(f32, f32, f32)> {
+        Some(match key {
+            "scale" => (self.scale, 0.6, 2.0),
+            "lyrics-size" => (self.lyrics_size, 12.0, 80.0),
+            "radius" => (self.radius, 0.0, 40.0),
+            "panel-radius" => (self.panel_radius, 0.0, 40.0),
+            "cover-radius" => (self.cover_radius, 0.0, 40.0),
+            "player-bar-height" => (self.player_bar_height, 56.0, 160.0),
+            _ => return None,
+        })
+    }
+
+    /// Sets a size by its key, kept within its range; false for an unknown key.
+    pub fn set_number(&mut self, key: &str, value: f32) -> bool {
+        let Some((_, lo, hi)) = self.number(key) else {
+            return false;
+        };
+        let v = value.clamp(lo, hi);
+        match key {
+            "scale" => self.scale = v,
+            "lyrics-size" => self.lyrics_size = v,
+            "radius" => self.radius = v,
+            "panel-radius" => self.panel_radius = v,
+            "cover-radius" => self.cover_radius = v,
+            _ => self.player_bar_height = v,
+        }
+        true
     }
 
     fn color_mut(&mut self, key: &str) -> Option<&mut Rgba> {
@@ -718,6 +784,24 @@ mod tests {
             err.starts_with("line 2") || err.starts_with("line 3"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn editing_by_key_and_cover_accent_survive_a_write() {
+        let mut p = Palette::preset(Base::Dark);
+        assert!(p.set_color("lyric-past", Rgba::hex(0x123456)));
+        assert!(!p.set_color("nonsense", Rgba::hex(0)));
+        assert!(p.set_number("lyrics-size", 500.0));
+        assert_eq!(p.lyrics_size, 80.0, "kept within range");
+        assert!(!p.set_number("nonsense", 1.0));
+        let text = p.to_theme_file_opts(Base::Dark, true);
+        let t = ThemeFile::parse(&text).unwrap();
+        assert!(t.accent_from_cover());
+        let mut q = Palette::preset(Base::Dark);
+        t.apply(&mut q, Rgba::hex(0xAA0000));
+        assert_eq!(q.lyric_past, Rgba::hex(0x123456));
+        assert_eq!(q.accent, Rgba::hex(0xAA0000));
+        assert_eq!(q.lyrics_size, 80.0);
     }
 
     #[test]
