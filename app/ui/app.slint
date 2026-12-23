@@ -125,6 +125,8 @@ export component AppWindow inherits Window {
     in property <[LyricRow]> lyrics;
     in property <int> current-line: -1;
     in property <string> plain-lyrics;
+    /// How far the listener moved this song's lyrics (ms, positive = sooner).
+    in property <int> lyrics-offset-ms: 0;
     in property <string> engine-version;
     in property <string> status-message;
     in property <[SongRow]> upcoming;
@@ -222,6 +224,8 @@ export component AppWindow inherits Window {
     callback audio-device-chosen(int);
     callback media-key(string);
     callback lyrics-ready-internal();
+    /// Lyrics sooner (positive ms) or later; 0 goes back to the file's timing.
+    callback nudge-lyrics(int);
     callback open-paths-internal([string]);
     callback online-lyrics-toggled(bool);
     callback options-opened();
@@ -248,6 +252,8 @@ export component AppWindow inherits Window {
             if (event.text == Key.DownArrow) { root.volume-by(-5); return accept; }
             if (event.text == "n" || event.text == "N") { root.next(); return accept; }
             if (event.text == "p" || event.text == "P") { root.previous(); return accept; }
+            if (event.text == "]") { root.nudge-lyrics(500); return accept; }
+            if (event.text == "[") { root.nudge-lyrics(-500); return accept; }
             reject
         }
 
@@ -719,6 +725,20 @@ export component AppWindow inherits Window {
                                         icon: @image-url("icons/video.svg");
                                         clicked => { root.watch-video(); }
                                     }
+                                }
+                                // Lyrics a little early or late: move them, remembered per song.
+                                if root.lyrics.length > 0: HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.lyrics-offset-ms == 0 ? "Lyrics timing" : (root.lyrics-offset-ms > 0 ? "Lyrics " + (root.lyrics-offset-ms / 1000) + " s sooner" : "Lyrics " + (-root.lyrics-offset-ms / 1000) + " s later");
+                                        vertical-alignment: center;
+                                        font-size: Theme.fs(13);
+                                        color: Theme.text-secondary;
+                                    }
+                                    Button { text: "Sooner"; clicked => { root.nudge-lyrics(500); } }
+                                    Button { text: "Later"; clicked => { root.nudge-lyrics(-500); } }
+                                    if root.lyrics-offset-ms != 0: Button { text: "Reset"; clicked => { root.nudge-lyrics(0); } }
                                 }
                             }
                             LyricsView {

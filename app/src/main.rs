@@ -774,7 +774,32 @@ impl App {
         ui.set_lyrics_status(SharedString::new());
         if let Some(l) = text.as_deref().and_then(LyricsSync::from_text) {
             self.lyrics = l;
+            self.restore_lyrics_offset(ui, &song);
             self.show_lyrics(ui);
+        }
+    }
+
+    /// Puts back the timing the listener chose for this song's lyrics.
+    fn restore_lyrics_offset(&mut self, ui: &AppWindow, song: &Path) {
+        self.lyrics.user_offset_ms = self.lib.lyrics_offset(song).unwrap_or(0);
+        ui.set_lyrics_offset_ms(self.lyrics.user_offset_ms as i32);
+    }
+
+    /// Moves the playing song's lyrics sooner (positive) or later by
+    /// `delta_ms`, or back to the file's own timing when `delta_ms` is 0,
+    /// and remembers it for the song.
+    fn nudge_lyrics(&mut self, ui: &AppWindow, delta_ms: i64) {
+        let Some(song) = self.queue.current().map(|t| t.path.clone()) else {
+            return;
+        };
+        if !self.lyrics.lyrics.is_synced() {
+            return;
+        }
+        let offset = nudged_offset(self.lyrics.user_offset_ms, delta_ms);
+        self.lyrics.user_offset_ms = offset;
+        ui.set_lyrics_offset_ms(offset as i32);
+        if let Err(e) = self.lib.set_lyrics_offset(&song, offset) {
+            wlog!("saving lyrics timing failed: {e}");
         }
     }
 
@@ -1251,6 +1276,7 @@ impl App {
             Some(l) => l,
             None => self.cached_or_fetch_lyrics(ui, &track),
         };
+        self.restore_lyrics_offset(ui, &track.path);
         self.show_lyrics(ui);
 
         self.songs.set_playing(Some(&track.path));
@@ -1575,6 +1601,16 @@ fn start_scan(app: &Rc<RefCell<App>>, ui: &AppWindow) {
             }
         });
     });
+}
+
+/// The lyrics timing after a nudge: 0 resets, otherwise added and kept
+/// within ten seconds either way.
+fn nudged_offset(current: i64, delta_ms: i64) -> i64 {
+    if delta_ms == 0 {
+        0
+    } else {
+        (current + delta_ms).clamp(-10_000, 10_000)
+    }
 }
 
 /// Watches the music folders (again, after they change), so files added,
@@ -2295,6 +2331,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    ui.on_nudge_lyrics({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |delta| {
+            if let Some(ui) = weak.upgrade() {
+                app.borrow_mut().nudge_lyrics(&ui, delta as i64);
+            }
+        }
+    });
     ui.on_lyric_clicked({
         let app = app.clone();
         move |i| {
@@ -2529,4 +2574,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nudged_offset;
+
+    #[test]
+    fn lyrics_nudge_adds_resets_and_stays_in_range() {
+        assert_eq!(nudged_offset(0, 500), 500);
+        assert_eq!(nudged_offset(500, -1000), -500);
+        assert_eq!(nudged_offset(-500, 0), 0);
+        assert_eq!(nudged_offset(9_800, 500), 10_000);
+        assert_eq!(nudged_offset(-9_800, -500), -10_000);
+    }
 }

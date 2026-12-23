@@ -85,6 +85,12 @@ const SCHEMA: &[&str] = &[
         played_at INTEGER NOT NULL,
         PRIMARY KEY (kind, key)
     );",
+    // v5: lyrics timing nudged by the listener, per song, in ms
+    // (positive shows lines sooner).
+    "CREATE TABLE IF NOT EXISTS lyrics_offsets (
+        path TEXT PRIMARY KEY,
+        offset_ms INTEGER NOT NULL
+    );",
 ];
 
 fn path_text(p: &Path) -> String {
@@ -159,6 +165,36 @@ impl Library {
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// How far the listener moved this song's lyrics, in ms (positive shows
+    /// lines sooner). 0 when they never did.
+    pub fn lyrics_offset(&self, song: &Path) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT offset_ms FROM lyrics_offsets WHERE path = ?",
+                [path_text(song)],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Remembers the lyrics timing for a song; 0 forgets it.
+    pub fn set_lyrics_offset(&self, song: &Path, offset_ms: i64) -> Result<()> {
+        if offset_ms == 0 {
+            self.conn.execute(
+                "DELETE FROM lyrics_offsets WHERE path = ?",
+                [path_text(song)],
+            )?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO lyrics_offsets (path, offset_ms) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET offset_ms = excluded.offset_ms",
+                params![path_text(song), offset_ms],
+            )?;
+        }
         Ok(())
     }
 
@@ -704,6 +740,19 @@ mod tests {
         lib.rename_playlist(id, "Night").unwrap();
         lib.delete_playlist(id).unwrap();
         assert!(lib.playlists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lyrics_offsets_round_trip() {
+        let lib = Library::open_in_memory().unwrap();
+        let song = Path::new("/music/a.mp3");
+        assert_eq!(lib.lyrics_offset(song).unwrap(), 0);
+        lib.set_lyrics_offset(song, 500).unwrap();
+        lib.set_lyrics_offset(song, -1500).unwrap();
+        assert_eq!(lib.lyrics_offset(song).unwrap(), -1500);
+        assert_eq!(lib.lyrics_offset(Path::new("/music/b.mp3")).unwrap(), 0);
+        lib.set_lyrics_offset(song, 0).unwrap();
+        assert_eq!(lib.lyrics_offset(song).unwrap(), 0);
     }
 
     #[test]

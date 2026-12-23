@@ -26,11 +26,11 @@ Working now:
 - **Appearance:** in Settings, pick the Dark, Black or Light theme, an accent colour (or take it from the album cover), text size and rounded or square corners, and turn the cover-coloured background and the right panel on or off.
 - **Liked Songs:** the heart on any song, the player bar or the Now playing panel adds it to Liked Songs.
 - **Library:** pick your music folders; Waves reads tags and covers (lofty) into a local SQLite database. Songs, Albums and Artists views, album and artist pages, search. Waves watches the folders, so songs you add, change or delete outside Waves show up by themselves a couple of seconds later (Rescan still works by hand).
-- **Now playing:** big cover, synced `.lrc` lyrics (click a line to jump), background tinted from the cover.
+- **Now playing:** big cover, synced `.lrc` lyrics (click a line to jump), background tinted from the cover. Lyrics a little early or late? **Sooner** and **Later** move them half a second at a time, and Waves remembers it for that song.
 - **Queue:** shuffle, repeat, repeat-one, a Queue page to jump, remove or clear. Right-click any song for Play next, Add to queue, Go to album, Go to artist, Show in folder.
 - **Video:** plays inside the window; double-click or press F for full screen, where the controls hide after a moment. Go to another page and it keeps playing in the Now playing panel.
 
-Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Right seek 5 s, Up/Down volume, N next, P previous.
+Keyboard: Space play/pause, F or F11 full screen, Esc leave full screen, Left/Right seek 5 s, Up/Down volume, N next, P previous, ] lyrics sooner, [ lyrics later.
 
 - **Song videos:** on Now playing, **Watch the video** plays a video file that sits next to the song with the same name (`City Lights.mp4` beside `City Lights.mp3`). Without one, **Find the video on YouTube** streams it through yt-dlp. Either way it picks up where the song was, the lyrics show as captions, and **Back to the song** returns to the audio.
 - **Open link…:** paste a YouTube link (or any stream address) to play it.
