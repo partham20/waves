@@ -5253,7 +5253,7 @@ dependencies = [
 
 [[package]]
 name = "waves"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "interprocess",
@@ -5272,7 +5272,7 @@ dependencies = [
 
 [[package]]
 name = "waves-library"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 dependencies = [
  "directories",
  "image",
@@ -5285,14 +5285,14 @@ dependencies = [
 
 [[package]]
 name = "waves-lyrics"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 dependencies = [
  "encoding_rs",
 ]
 
 [[package]]
 name = "waves-online"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5302,7 +5302,7 @@ dependencies = [
 
 [[package]]
 name = "waves-player"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 dependencies = [
  "parking_lot",
  "thiserror 2.0.21",
@@ -5310,7 +5310,7 @@ dependencies = [
 
 [[package]]
 name = "waves-theme"
-version = "0.3.0-beta.1"
+version = "0.3.0"
 dependencies = [
  "toml",
 ]
