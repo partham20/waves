@@ -9,7 +9,7 @@ The installer isn't signed yet, so Windows may warn about an unknown publisher: 
 
 ## What's new in 0.3.0
 
-- **Themes:** a theme file can change every colour, the font, text and lyrics sizes, corners and the player bar. In Settings > Appearance, **New from this look** writes your current look to a file with a note on every setting; edit it in any text editor and save, and Waves updates at once.
+- **Themes:** a theme file can change every colour, the font, text and lyrics sizes, corners and the player bar. In Settings > Appearance, **New from this look** writes your current look to a file with a note on every setting; edit it in any text editor and save, and Waves updates at once. Or choose **Edit in Waves** to change every colour, the font and the sizes on one page, saved as you go.
 - **Lyrics timing:** lyrics a little early or late? **Sooner** and **Later** on Now playing (or `]` and `[`) move them half a second at a time, and Waves remembers it for that song.
 - **Folder watching:** songs you add, change or delete in your music folders show up by themselves a couple of seconds later.
 - **New layout:** a Home page with a greeting, quick picks and shelves, a Your Library panel on the left (Playlists, Albums, Artists), and a Now playing panel on the right with the cover, lyrics and what's next.
