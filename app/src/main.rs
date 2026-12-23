@@ -149,6 +149,16 @@ const ACCENTS: [(u8, u8, u8); 8] = [
 ];
 const TEXT_SCALES: [f32; 3] = [0.9, 1.0, 1.15];
 
+/// The sizes the theme editor shows, by theme-file key, with their labels.
+const THEME_NUMBERS: [(&str, &str); 6] = [
+    ("scale", "Text size"),
+    ("lyrics-size", "Lyrics size"),
+    ("radius", "Corners"),
+    ("panel-radius", "Panel corners"),
+    ("cover-radius", "Cover corners"),
+    ("player-bar-height", "Player bar height"),
+];
+
 /// A dark cover tint made bright enough to use as the accent colour.
 fn bright_accent(c: slint::Color) -> slint::Color {
     let (r, g, b) = (
@@ -1549,6 +1559,14 @@ impl App {
     /// Writes the current look as a new theme file, chooses it and opens
     /// the themes folder, so it's ready to edit.
     fn new_theme_file(&mut self, ui: &AppWindow) {
+        if let Some(path) = self.write_new_theme_file(ui) {
+            show_in_folder(&path);
+        }
+    }
+
+    /// Writes the current look into a new `my-theme*.toml`, chooses it and
+    /// returns where it went.
+    fn write_new_theme_file(&mut self, ui: &AppWindow) -> Option<PathBuf> {
         let theme = ui.global::<Theme>();
         let base = waves_theme::Base::from_index(theme.get_mode());
         let text = read_palette(&theme).to_theme_file(base);
@@ -1565,14 +1583,99 @@ impl App {
             .unwrap();
         if let Err(e) = std::fs::write(&path, text) {
             ui.set_theme_status(format!("Couldn't write the theme file: {e}").into());
-            return;
+            return None;
         }
         self.theme_path = Some(path.clone());
         self.load_theme(ui);
         self.refresh_theme_list(ui);
         self.apply_theme(ui);
         self.mark_settings();
-        show_in_folder(&path);
+        Some(path)
+    }
+
+    /// Opens the theme editor on the chosen theme file, making one from the
+    /// current look when none is chosen.
+    fn open_theme_editor(&mut self, ui: &AppWindow) {
+        if self.theme_path.is_none() && self.write_new_theme_file(ui).is_none() {
+            return;
+        }
+        self.refresh_theme_editor(ui);
+        ui.set_page("theme".into());
+    }
+
+    /// Fills the editor from what's on screen now.
+    fn refresh_theme_editor(&self, ui: &AppWindow) {
+        let p = read_palette(&ui.global::<Theme>());
+        let colors: Vec<ThemeColorRow> = waves_theme::COLOR_KEYS
+            .iter()
+            .map(|(key, note)| {
+                let c = p.color(key).unwrap_or(waves_theme::Rgba::rgb(0, 0, 0));
+                ThemeColorRow {
+                    key: (*key).into(),
+                    note: (*note).into(),
+                    value: color(c),
+                    hex: c.to_hex().into(),
+                }
+            })
+            .collect();
+        let numbers: Vec<ThemeNumberRow> = THEME_NUMBERS
+            .iter()
+            .filter_map(|(key, label)| {
+                let (value, minimum, maximum) = p.number(key)?;
+                Some(ThemeNumberRow {
+                    key: (*key).into(),
+                    label: (*label).into(),
+                    value,
+                    minimum,
+                    maximum,
+                })
+            })
+            .collect();
+        ui.set_theme_colors(ModelRc::new(VecModel::from(colors)));
+        ui.set_theme_numbers(ModelRc::new(VecModel::from(numbers)));
+        ui.set_theme_font(p.font_family.into());
+        ui.set_theme_accent_cover(self.theme.as_ref().is_some_and(|t| t.accent_from_cover()));
+        ui.set_theme_editing_name(
+            self.theme_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+
+    /// One change from the editor: takes the look on screen, changes it,
+    /// writes the whole theme file and shows it.
+    /// `refresh` redraws the editor's lists; a slider being dragged passes
+    /// false, so the list under it isn't rebuilt mid-drag.
+    fn edit_theme(
+        &mut self,
+        ui: &AppWindow,
+        refresh: bool,
+        change: impl FnOnce(&mut waves_theme::Palette, &mut bool),
+    ) {
+        let Some(path) = self.theme_path.clone() else {
+            return;
+        };
+        let theme = ui.global::<Theme>();
+        let mut p = read_palette(&theme);
+        let mut accent_cover = self.theme.as_ref().is_some_and(|t| t.accent_from_cover());
+        change(&mut p, &mut accent_cover);
+        let base = self
+            .theme
+            .as_ref()
+            .and_then(|t| t.base)
+            .unwrap_or(waves_theme::Base::from_index(theme.get_mode()));
+        if let Err(e) = std::fs::write(&path, p.to_theme_file_opts(base, accent_cover)) {
+            ui.set_theme_status(format!("Couldn't save the theme: {e}").into());
+            return;
+        }
+        self.load_theme(ui);
+        self.apply_theme(ui);
+        if refresh {
+            self.refresh_theme_editor(ui);
+        }
     }
 
     fn mark_settings(&mut self) {
@@ -2601,6 +2704,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_new_theme_file(with_app!(ui, a, {
         a.new_theme_file(&ui);
     }));
+    ui.on_open_theme_editor(with_app!(ui, a, {
+        a.open_theme_editor(&ui);
+    }));
+    ui.on_theme_color_edited({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i, text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(&(key, _)) = waves_theme::COLOR_KEYS.get(i as usize) else {
+                return;
+            };
+            let mut a = app.borrow_mut();
+            match waves_theme::Rgba::parse(&text) {
+                Some(c) => a.edit_theme(&ui, true, |p, _| {
+                    p.set_color(key, c);
+                }),
+                None => {
+                    ui.set_theme_status(
+                        format!("{key}: \"{text}\" isn't a colour like #22d3ee").into(),
+                    );
+                    a.refresh_theme_editor(&ui);
+                }
+            }
+        }
+    });
+    ui.on_theme_number_edited({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |i, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(&(key, _)) = THEME_NUMBERS.get(i as usize) else {
+                return;
+            };
+            app.borrow_mut().edit_theme(&ui, false, |p, _| {
+                p.set_number(key, value);
+            });
+        }
+    });
+    ui.on_theme_font_edited({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |family| {
+            let Some(ui) = weak.upgrade() else { return };
+            app.borrow_mut()
+                .edit_theme(&ui, true, |p, _| p.font_family = family.trim().to_string());
+        }
+    });
+    ui.on_theme_flag_edited({
+        let app = app.clone();
+        let weak = ui.as_weak();
+        move |flag, on| {
+            let Some(ui) = weak.upgrade() else { return };
+            app.borrow_mut()
+                .edit_theme(&ui, true, |p, cover| match flag.as_str() {
+                    "accent-cover" => *cover = on,
+                    "cover-colours" => p.cover_colours = on,
+                    "light-controls" => p.light = on,
+                    _ => {}
+                });
+        }
+    });
     ui.on_open_themes_folder({
         let app = app.clone();
         let weak = ui.as_weak();
